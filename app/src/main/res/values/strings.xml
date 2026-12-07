@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KlmpkVPN</string>
+    <string name="subtitle">SSH Injector — Owner: Andyyuda</string>
+    <string name="account_label">AKUN SSH  •  format: Host:Port@Username:Password</string>
+    <string name="start">START</string>
+    <string name="stop">STOP</string>
+    <string name="profile">Profil Manual (Payload/SNI)</string>
+    <string name="config">Config</string>
+    <string name="info">Info</string>
+    <string name="log_title">LOG</string>
+    <string name="mode_label">MODE</string>
+    <string name="host_label">HOST / PORT / PROXY / SNI</string>
+    <string name="payload_label">PAYLOAD</string>
+    <string name="slowdns_note">Catatan: SlowDNS belum didukung di versi ini.\nPlaceholder payload: [host] [port] [ssh_host] [ssh_port] [proxy_ip] [proxy_port] [sni] [crlf] [cr] [lf]</string>
+</resources>

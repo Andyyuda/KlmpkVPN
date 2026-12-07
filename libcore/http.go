@@ -1,0 +1,597 @@
+package libcore
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"libcore/device"
+	"libcore/ech"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/sagernet/quic-go"
+	"github.com/sagernet/quic-go/http3"
+	"github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/protocol/socks"
+	"github.com/sagernet/sing/protocol/socks/socks5"
+	"golang.org/x/sys/unix"
+)
+
+var errFailConnectSocks5 = errors.New("fail connect socks5")
+
+var (
+	fakeIPv4Prefix = netip.MustParsePrefix("198.18.0.0/15")
+	fakeIPv6Prefix = netip.MustParsePrefix("fc00::/18")
+)
+
+type HTTPClient interface {
+	RestrictedTLS()
+	ModernTLS()
+	PinnedTLS12()
+	PinnedSHA256(sumHex string)
+	TrySocks5(port int32, username string, password string)
+	// TryBoxOutbound 经 mainInstance 默认 outbound 拨号（纯 TUN / 禁用 mixed 时用）。
+	TryBoxOutbound()
+	ForceDirect()
+	TryH3Direct()
+	KeepAlive()
+	NewRequest() HTTPRequest
+	Close()
+}
+
+type HTTPRequest interface {
+	SetURL(link string) error
+	SetMethod(method string)
+	SetHeader(key string, value string)
+	SetContent(content []byte)
+	SetContentString(content string)
+	SetUserAgent(userAgent string)
+	AllowInsecure()
+	Execute() (HTTPResponse, error)
+}
+
+type HTTPResponse interface {
+	GetHeader(string) *StringBox
+	GetContent() ([]byte, error)
+	GetContentString() (*StringBox, error)
+	WriteTo(path string) error
+}
+
+var (
+	_ HTTPClient   = (*httpClient)(nil)
+	_ HTTPRequest  = (*httpRequest)(nil)
+	_ HTTPResponse = (*httpResponse)(nil)
+)
+
+type httpClient struct {
+	tls           tls.Config
+	h1h2Transport http.Transport
+	h1h2Client    http.Client
+	trySocks5     bool
+	tryH3Direct   bool
+	forceDirect   bool
+}
+
+func NewHttpClient() HTTPClient {
+	client := new(httpClient)
+	client.h1h2Client.Transport = &client.h1h2Transport
+	client.h1h2Transport.TLSClientConfig = &client.tls
+	client.h1h2Transport.DisableKeepAlives = true
+	return client
+}
+
+func (c *httpClient) ModernTLS() {
+	c.tls.MinVersion = tls.VersionTLS12
+	// c.tls.CipherSuites = nekoutils.Map(tls.CipherSuites(), func(it *tls.CipherSuite) uint16 { return it.ID })
+}
+
+func (c *httpClient) RestrictedTLS() {
+	c.tls.MinVersion = tls.VersionTLS13
+	// c.tls.CipherSuites = nekoutils.Map(nekoutils.Filter(tls.CipherSuites(), func(it *tls.CipherSuite) bool {
+	// 	return nekoutils.Contains(it.SupportedVersions, uint16(tls.VersionTLS13))
+	// }), func(it *tls.CipherSuite) uint16 {
+	// 	return it.ID
+	// })
+}
+
+func (c *httpClient) PinnedTLS12() {
+	c.tls.MinVersion = tls.VersionTLS12
+	c.tls.MaxVersion = tls.VersionTLS12
+}
+
+func (c *httpClient) PinnedSHA256(sumHex string) {
+	c.tls.VerifyPeerCertificate = func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
+		for _, rawCert := range rawCerts {
+			certSum := sha256.Sum256(rawCert)
+			if sumHex == hex.EncodeToString(certSum[:]) {
+				return nil
+			}
+		}
+		return errors.New("pinned sha256 sum mismatch")
+	}
+}
+
+func (c *httpClient) TrySocks5(port int32, username string, password string) {
+	dialer := new(net.Dialer)
+	c.h1h2Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		for {
+			socksConn, err := dialer.DialContext(ctx, "tcp", "127.0.0.1:"+strconv.Itoa(int(port)))
+			if err != nil {
+				if c.tryH3Direct {
+					return nil, errFailConnectSocks5
+				}
+				break
+			}
+			_, err = socks.ClientHandshake5(socksConn, socks5.CommandConnect, metadata.ParseSocksaddr(addr), username, password)
+			if err != nil {
+				if c.tryH3Direct {
+					return nil, errFailConnectSocks5
+				}
+				break
+			}
+			return socksConn, err
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	c.trySocks5 = true
+}
+
+// TryBoxOutbound 经当前 main box 默认 outbound 拨号（严格失败闭合，绝不静默回退物理直连）。
+// 用于 disableMixedInbound（纯 TUN）场景：VPN 应用自身流量默认不进 tun，
+// 不能再走 127.0.0.1:mixedPort（入站已不存在），必须显式经节点出站。
+func (c *httpClient) TryBoxOutbound() {
+	c.h1h2Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		b := mainInstance
+		if b == nil || b.Box == nil {
+			return nil, errors.New("box not running")
+		}
+		outbound := b.Outbound().Default()
+		if outbound == nil {
+			return nil, errors.New("no default outbound")
+		}
+		return outbound.DialContext(ctx, network, metadata.ParseSocksaddr(addr))
+	}
+}
+
+func protectSocketFd(fd int) error {
+	if !isBgProcess {
+		var err error
+		protectPath := GetProtectSocketPath()
+		for attempt := 0; attempt < 3; attempt++ {
+			err = sendFdToProtect(fd, protectPath)
+			if err == nil {
+				return nil
+			}
+			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ECONNREFUSED) {
+				return nil
+			}
+			if attempt < 2 {
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
+		return fmt.Errorf("protect fd via protect_path: %w", err)
+	}
+	if intfBox != nil {
+		return intfBox.AutoDetectInterfaceControl(int32(fd))
+	}
+	return nil
+}
+
+func newProtectedDirectDialer(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{
+		Timeout: timeout,
+		Control: func(network, address string, c syscall.RawConn) error {
+			var protectErr error
+			if err := c.Control(func(fd uintptr) {
+				protectErr = protectSocketFd(int(fd))
+			}); err != nil {
+				return err
+			}
+			return protectErr
+		},
+	}
+}
+
+func isFakeIPAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	return fakeIPv4Prefix.Contains(addr) || fakeIPv6Prefix.Contains(addr)
+}
+
+func resolveProtectedDirectAddrs(ctx context.Context, host string, dialer *net.Dialer) ([]netip.Addr, error) {
+	filterReal := func(addrs []netip.Addr) []netip.Addr {
+		out := make([]netip.Addr, 0, len(addrs))
+		for _, a := range addrs {
+			if a.IsValid() && !isFakeIPAddr(a) {
+				out = append(out, a.Unmap())
+			}
+		}
+		return out
+	}
+
+	if gLocalDNSTransport != nil && gLocalDNSTransport.iif != nil {
+		lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		done := make(chan struct{})
+		response := &ExchangeContext{
+			context: lookupCtx,
+			done: sync.OnceFunc(func() {
+				close(done)
+			}),
+		}
+		err := gLocalDNSTransport.iif.Lookup(response, "ip", host)
+		if err == nil {
+			select {
+			case <-done:
+				if response.error == nil {
+					if valid := filterReal(response.addresses); len(valid) > 0 {
+						cancel()
+						return valid, nil
+					}
+				}
+			case <-lookupCtx.Done():
+			}
+		}
+		cancel()
+	}
+
+	var lastErr error
+	for _, dnsServer := range []string{"223.5.5.5:53", "1.1.1.1:53"} {
+		serverAddr := dnsServer
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(dCtx context.Context, network, _ string) (net.Conn, error) {
+				return dialer.DialContext(dCtx, network, serverAddr)
+			},
+		}
+		lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		addrs, err := resolver.LookupNetIP(lookupCtx, "ip", host)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if valid := filterReal(addrs); len(valid) > 0 {
+			return valid, nil
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("direct DNS lookup returned no usable address for %s", host)
+}
+
+// ForceDirect 强制绑定并保护物理网卡直连拨号，且通过底层网络解析域名（彻底绕开 TUN 与 FakeIP）。
+func (c *httpClient) ForceDirect() {
+	c.forceDirect = true
+	c.trySocks5 = false
+	c.h1h2Client.Timeout = 15 * time.Second
+	c.h1h2Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialer := newProtectedDirectDialer(10 * time.Second)
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return dialer.DialContext(ctx, network, addr)
+		}
+		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+			if isFakeIPAddr(ip) {
+				return nil, fmt.Errorf("refusing direct dial to fakeip %s", ip)
+			}
+			return dialer.DialContext(ctx, network, addr)
+		}
+		addrs, resolveErr := resolveProtectedDirectAddrs(ctx, host, dialer)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		var lastErr error
+		for _, ip := range addrs {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("direct dial failed for %s", addr)
+	}
+}
+
+func (c *httpClient) TryH3Direct() {
+	c.tryH3Direct = true
+}
+
+func (c *httpClient) KeepAlive() {
+	c.h1h2Transport.ForceAttemptHTTP2 = true
+	c.h1h2Transport.DisableKeepAlives = false
+}
+
+func (c *httpClient) NewRequest() HTTPRequest {
+	req := &httpRequest{httpClient: c}
+	req.request = http.Request{
+		Method: "GET",
+		Header: http.Header{},
+	}
+	return req
+}
+
+func (c *httpClient) Close() {
+	c.h1h2Transport.CloseIdleConnections()
+}
+
+type httpRequest struct {
+	*httpClient
+	request http.Request
+}
+
+func (r *httpRequest) AllowInsecure() {
+	r.tls.InsecureSkipVerify = true
+}
+
+func (r *httpRequest) SetURL(link string) (err error) {
+	r.request.URL, err = url.Parse(link)
+	if err != nil {
+		return
+	}
+	if r.request.URL.User != nil {
+		user := r.request.URL.User.Username()
+		password, _ := r.request.URL.User.Password()
+		r.request.SetBasicAuth(user, password)
+	}
+	return
+}
+
+func (r *httpRequest) SetMethod(method string) {
+	r.request.Method = method
+}
+
+func (r *httpRequest) SetHeader(key string, value string) {
+	r.request.Header.Set(key, value)
+}
+
+func (r *httpRequest) SetUserAgent(userAgent string) {
+	r.request.Header.Set("User-Agent", userAgent)
+}
+
+func (r *httpRequest) SetContent(content []byte) {
+	buffer := bytes.Buffer{}
+	buffer.Write(content)
+	r.request.Body = io.NopCloser(bytes.NewReader(buffer.Bytes()))
+	r.request.ContentLength = int64(len(content))
+}
+
+func (r *httpRequest) SetContentString(content string) {
+	r.SetContent([]byte(content))
+}
+
+func (r *httpRequest) Execute() (HTTPResponse, error) {
+	defer device.DeferPanicToError("http execute", func(err error) { log.Println(err) })
+	// full direct
+	if r.tryH3Direct && !r.trySocks5 {
+		return r.doH3Direct()
+	}
+	response, err := r.h1h2Client.Do(&r.request)
+	if err != nil {
+		if r.trySocks5 {
+			log.Println("http execute via socks5 failed:", err)
+		} else {
+			log.Println("http execute direct failed:", err)
+		}
+		// trySocks5 && tryH3Direct
+		if r.tryH3Direct && errors.Is(err, errFailConnectSocks5) {
+			log.Println("http execute: socks5 unavailable, falling back to H3 direct")
+			return r.doH3Direct()
+		}
+		return nil, err
+	}
+	httpResp := &httpResponse{Response: response}
+	if response.StatusCode >= 400 {
+		return nil, errors.New(httpResp.errorString())
+	}
+	return httpResp, nil
+}
+
+type requestFunc func() (response *http.Response, err error)
+
+func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	successCh := make(chan *http.Response, 1)
+	var finalErr error
+	var failedCount atomic.Uint32
+	var successCount atomic.Uint32
+	var mu sync.Mutex
+
+	funcs := []requestFunc{
+		// Http(s) With Ech
+		func() (response *http.Response, err error) {
+			request := r.request.Clone(context.Background())
+			echClient := &http.Client{
+				Transport: &http.Transport{
+					DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						var d net.Dialer
+						c, err := d.DialContext(ctx, network, addr)
+						if err != nil {
+							return c, err
+						}
+						domain := addr
+						if host, _, _ := net.SplitHostPort(addr); host != "" {
+							domain = host
+						}
+						echTls := ech.NewECHClientConfig(domain, &r.tls, gLocalDNSTransport)
+						return echTls.Client(ctx, c)
+					},
+					DisableKeepAlives: true,
+				},
+			}
+			return echClient.Do(request)
+		},
+		// H3 HTTPS
+		func() (response *http.Response, err error) {
+			request := r.request.Clone(context.Background())
+			h3Client := &http.Client{
+				Transport: &http3.Transport{
+					TLSClientConfig: r.tls.Clone(),
+					QUICConfig: &quic.Config{
+						// 与 doH3Direct 整体 10s 超时保持一致，避免 QUIC 空闲超时(1s)过早触发
+						// 导致 "no recent network activity" 误报订阅更新失败
+						MaxIdleTimeout: 10 * time.Second,
+					},
+				},
+			}
+			return h3Client.Do(request)
+		},
+	}
+
+	if r.request.URL.Scheme == "http" {
+		funcs = funcs[:1]
+	}
+
+	for i, f := range funcs {
+		go func(f requestFunc) {
+			defer device.DeferPanicToError("http", func(err error) { log.Println(err) })
+			defer func() {
+				if successCount.Load() == 0 {
+					if failedCount.Add(1) >= uint32(len(funcs)) {
+						// 全部失败了
+						cancel()
+					}
+				}
+			}()
+
+			var t string
+			switch i {
+			case 0:
+				t = "http(s)"
+			case 1:
+				t = "h3"
+			}
+
+			// 执行HTTP请求
+			rsp, err := f()
+			if rsp == nil || err != nil {
+				log.Println("h3 direct request", t, "failed:", err)
+				mu.Lock()
+				finalErr = errors.Join(finalErr, fmt.Errorf("%s: %w", t, err))
+				mu.Unlock()
+				if rsp != nil && rsp.Body != nil {
+					rsp.Body.Close()
+				}
+				return
+			}
+
+			// 处理 HTTP 状态码
+			if rsp.StatusCode >= 400 {
+				hr := &httpResponse{Response: rsp}
+				err = fmt.Errorf("%s: %s", t, hr.errorString())
+				mu.Lock()
+				finalErr = errors.Join(finalErr, err)
+				mu.Unlock()
+				return
+			}
+
+			select {
+			case successCh <- rsp:
+				// 第一个成功的请求，不要关闭 body
+				successCount.Add(1)
+			default:
+				rsp.Body.Close()
+			}
+		}(f)
+	}
+
+	select {
+	case result := <-successCh:
+		return &httpResponse{Response: result}, nil
+	case <-ctx.Done():
+		return nil, finalErr
+	}
+}
+
+type httpResponse struct {
+	*http.Response
+
+	getContentOnce sync.Once
+	content        []byte
+	contentError   error
+}
+
+func (h *httpResponse) errorString() string {
+	var hwidTags []string
+	if strings.EqualFold(h.Header.Get("x-hwid-max-devices-reached"), "true") ||
+		strings.EqualFold(h.Header.Get("x-hwid-limit"), "true") {
+		hwidTags = append(hwidTags, "x-hwid-max-devices-reached")
+	}
+	if strings.EqualFold(h.Header.Get("x-hwid-not-supported"), "true") {
+		hwidTags = append(hwidTags, "x-hwid-not-supported")
+	}
+	tagSuffix := ""
+	if len(hwidTags) > 0 {
+		tagSuffix = " [" + strings.Join(hwidTags, ",") + "]"
+	}
+	content, err := h.getContentString()
+	if err != nil {
+		return fmt.Sprint("HTTP ", h.Status, tagSuffix)
+	}
+	if len(content) > 100 {
+		content = content[:100] + " ..."
+	}
+	return fmt.Sprint("HTTP ", h.Status, tagSuffix, ": ", content)
+}
+
+func (h *httpResponse) GetHeader(key string) *StringBox {
+	return wrapString(h.Header.Get(key))
+}
+
+func (h *httpResponse) GetContent() ([]byte, error) {
+	h.getContentOnce.Do(func() {
+		defer h.Body.Close()
+		h.content, h.contentError = io.ReadAll(h.Body)
+	})
+	return h.content, h.contentError
+}
+
+func (h *httpResponse) GetContentString() (*StringBox, error) {
+	content, err := h.getContentString()
+	if err != nil {
+		return nil, err
+	}
+	return wrapString(content), nil
+}
+
+func (h *httpResponse) getContentString() (string, error) {
+	content, err := h.GetContent()
+	if err != nil {
+		return "", err
+	}
+	return string(content), nil
+}
+
+func (h *httpResponse) WriteTo(path string) error {
+	defer h.Body.Close()
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(file, h.Body)
+	return err
+}

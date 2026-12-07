@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Klmpk" parent="Theme.MaterialComponents.NoActionBar">
+        <item name="colorPrimary">@color/klmpk_primary</item>
+        <item name="colorPrimaryVariant">@color/klmpk_primary_dark</item>
+        <item name="colorSecondary">@color/klmpk_green</item>
+        <item name="android:colorBackground">@color/klmpk_bg</item>
+        <item name="colorSurface">@color/klmpk_card</item>
+        <item name="android:statusBarColor">@color/klmpk_bg</item>
+        <item name="android:navigationBarColor">@color/klmpk_bg</item>
+        <item name="android:textColorHint">@color/text_sub</item>
+        <item name="editTextColor">@color/text_main</item>
+        <item name="android:editTextColor">@color/text_main</item>
+    </style>
+</resources>

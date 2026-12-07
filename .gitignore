@@ -1,0 +1,29 @@
+*.iml
+.gradle
+.idea
+.vscode
+.DS_Store
+build/
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+/app/libs/
+jniLibs/
+.kotlin/
+
+# artefak build libcore (di-generate ./run lib core)
+/libcore/.build/
+/libcore/gomobile/
+/libcore/libcore.aar
+/sing-box/
+
+# submodules
+/external
+
+# signing & credentials
+*.keystore
+*.jks
+keystore_base64.txt
+# KlmpkVPN: keystore release di-commit agar CI bisa menandatangani APK
+!release.keystore

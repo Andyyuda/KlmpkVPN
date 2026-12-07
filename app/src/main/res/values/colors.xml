@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="klmpk_bg">#0E1116</color>
+    <color name="klmpk_card">#161B22</color>
+    <color name="klmpk_primary">#1F6FEB</color>
+    <color name="klmpk_primary_dark">#0D4EA0</color>
+    <color name="klmpk_green">#2EA043</color>
+    <color name="klmpk_red">#F85149</color>
+    <color name="klmpk_stroke">#30363D</color>
+    <color name="klmpk_yellow">#F2C94C</color>
+    <color name="text_main">#E6EDF3</color>
+    <color name="text_sub">#8B949E</color>
+</resources>

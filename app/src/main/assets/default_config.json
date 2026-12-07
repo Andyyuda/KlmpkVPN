@@ -1,0 +1,28 @@
+{
+  "Version": "59",
+  "ReleaseNotes": "KLMPK VPN\n\nOwner: Andyyuda\nTerima kasih kepada IDLVPN sebagai source awal.\n\nCARA PAKAI\n1. Isi akun SSH di halaman utama dengan format Host:Port@Username:Password\n2. Buka menu \"Profil Manual (Payload/SNI)\", pilih mode lalu isi sendiri Host, Port, Proxy, Payload, dan SNI\n3. Tekan Simpan, lalu tekan START",
+  "Servers": [
+    {
+      "Name": "✏️ CUSTOM (ISI SENDIRI)",
+      "FLAG": "id",
+      "ServerIP": "",
+      "ServerPort": "",
+      "SSLPort": "",
+      "ProxyIP": "",
+      "ProxyPort": "",
+      "ServerUser": "",
+      "ServerPass": "",
+      "Payload": "",
+      "SNI": "",
+      "Slowchave": "",
+      "Nameserver": "",
+      "Slowdns": "",
+      "isSSL": "false",
+      "isPayloadSSL": "false",
+      "isSlow": "false",
+      "isInject": "false",
+      "isDirect": "false",
+      "Custom": "true"
+    }
+  ]
+}
