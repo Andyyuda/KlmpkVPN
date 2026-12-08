@@ -26,6 +26,18 @@ class TunnelService : VpnService() {
         var isRunning = false
             private set
 
+        // Auto ping (ala 1FTunnel): ping server tiap 5 detik selama tunnel
+        // aktif. Bisa dimatikan dari ceklist di layar utama.
+        @Volatile
+        var autoPing = true
+        const val PING_INTERVAL_MS = 5000L
+
+        // Untuk timer durasi + statistik traffic realtime di UI.
+        var startedAt = 0L
+        var baseRx = -1L
+        var baseTx = -1L
+        var uid = -1
+
         private val stopRequested = AtomicBoolean(false)
         private var serviceRef: TunnelService? = null
 
@@ -234,8 +246,21 @@ class TunnelService : VpnService() {
                 return
             }
             isRunning = true
+            startedAt = System.currentTimeMillis()
+            uid = android.os.Process.myUid()
+            baseRx = android.net.TrafficStats.getUidRxBytes(uid)
+            baseTx = android.net.TrafficStats.getUidTxBytes(uid)
+            if (baseRx < 0 || baseTx < 0) {
+                // Perangkat tidak mendukung counter per-UID — fallback total
+                // perangkat (tetap informatif).
+                baseRx = android.net.TrafficStats.getTotalRxBytes()
+                baseTx = android.net.TrafficStats.getTotalTxBytes()
+                uid = -1
+            }
+            autoPing = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("auto_ping", true)
             LogBus.post("KLMPK VPN AKTIF ✓ trafik lewat ${entry.serverIP} (${entry.modeLabel})")
             updateNotif("AKTIF — ${entry.modeLabel} → ${entry.serverIP}")
+            startAutoPing(entry)
             while (isRunning && hev.htproxy.TProxyService.TProxyIsRunning()) {
                 Thread.sleep(1000)
             }
@@ -245,6 +270,34 @@ class TunnelService : VpnService() {
         } finally {
             cleanup()
         }
+    }
+
+    /**
+     * Ping server tiap 5 detik selama tunnel aktif (ala 1FTunnel), boleh
+     * dimatikan dari ceklist. Config SlowDNS → ping NS domain port 53 (jalur
+     * yang benar-benar dipakai tunnel), config lain → TCP server:port.
+     */
+    private fun startAutoPing(entry: ServerEntry) {
+        val target = if (entry.sdns) entry.sdnsNs.ifEmpty { entry.serverIP } else entry.serverIP
+        val port = if (entry.sdns) 53 else entry.connectPort
+        Thread {
+            while (isRunning) {
+                try { Thread.sleep(PING_INTERVAL_MS) } catch (_: InterruptedException) { return@Thread }
+                if (!isRunning || !autoPing) continue
+                val ms = pingTcp(target, port)
+                if (ms >= 0) LogBus.post("Ping Server (TCP): $ms ms")
+            }
+        }.start()
+    }
+
+    private fun pingTcp(host: String, port: Int): Long = try {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        java.net.Socket().use {
+            it.connect(java.net.InetSocketAddress(host, port), 4000)
+        }
+        android.os.SystemClock.elapsedRealtime() - t0
+    } catch (_: Throwable) {
+        -1
     }
 
     private fun hevConfig(socksPort: Int, mtu: Int): String = """

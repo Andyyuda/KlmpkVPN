@@ -44,6 +44,10 @@ class MainActivity : Activity() {
     private lateinit var txtStatus: TextView
     private lateinit var txtLog: TextView
     private lateinit var scLog: ScrollView
+    private lateinit var cbPing: CheckBox
+    private lateinit var txtStats: TextView
+    private var lastRx = 0L
+    private var lastTx = 0L
 
     // field dialog config
     private lateinit var dlgName: EditText
@@ -94,6 +98,8 @@ class MainActivity : Activity() {
         txtStatus = findViewById(R.id.txtStatus)
         txtLog = findViewById(R.id.txtLog)
         scLog = findViewById(R.id.scLog)
+        cbPing = findViewById(R.id.cbPing)
+        txtStats = findViewById(R.id.txtStats)
 
         btnAdd.setOnClickListener { openConfigDialog(-1) }
         btnEdit.setOnClickListener {
@@ -114,6 +120,13 @@ class MainActivity : Activity() {
         btnClear.setOnClickListener {
             LogBus.clear()
             txtLog.text = "Log dibersihkan.\n"
+        }
+        val prefsPing = getSharedPreferences("klmpk_state", MODE_PRIVATE)
+        cbPing.isChecked = prefsPing.getBoolean("auto_ping", true)
+        cbPing.setOnCheckedChangeListener { _, checked ->
+            TunnelService.autoPing = checked
+            prefsPing.edit().putBoolean("auto_ping", checked).apply()
+            LogBus.post(if (checked) "Auto ping dinyalakan (tiap 5 detik)." else "Auto ping dimatikan.")
         }
 
         loadConfigs()
@@ -741,6 +754,49 @@ class MainActivity : Activity() {
             else -> "Status: DISCONNECTED"
         }
         txtStatus.text = status
+        updateStats()
+    }
+
+    /**
+     * Timer durasi pemakaian + statistik download/upload realtime.
+     * Counter per-UID TrafficStats — trafik TUN dihitung ke UID app ini.
+     */
+    private fun updateStats() {
+        if (!TunnelService.isRunning || TunnelService.startedAt == 0L) {
+            txtStats.text = ""
+            lastRx = 0L
+            lastTx = 0L
+            return
+        }
+        val el = System.currentTimeMillis() - TunnelService.startedAt
+        val dur = String.format(
+            "%02d:%02d:%02d", el / 3600000, (el / 60000) % 60, (el / 1000) % 60
+        )
+        val rx = if (TunnelService.uid >= 0)
+            (android.net.TrafficStats.getUidRxBytes(TunnelService.uid) - TunnelService.baseRx).coerceAtLeast(0)
+        else
+            (android.net.TrafficStats.getTotalRxBytes() - TunnelService.baseRx).coerceAtLeast(0)
+        val tx = if (TunnelService.uid >= 0)
+            (android.net.TrafficStats.getUidTxBytes(TunnelService.uid) - TunnelService.baseTx).coerceAtLeast(0)
+        else
+            (android.net.TrafficStats.getTotalTxBytes() - TunnelService.baseTx).coerceAtLeast(0)
+        var rxSpeed = 0L
+        var txSpeed = 0L
+        if (lastRx > 0 || lastTx > 0) {
+            rxSpeed = (rx - lastRx).coerceAtLeast(0)
+            txSpeed = (tx - lastTx).coerceAtLeast(0)
+        }
+        lastRx = rx
+        lastTx = tx
+        txtStats.text = "Durasi $dur  |  DL ${fmtBytes(rx)} (${fmtBytes(rxSpeed)}/s)  |  " +
+            "UP ${fmtBytes(tx)} (${fmtBytes(txSpeed)}/s)"
+    }
+
+    private fun fmtBytes(b: Long): String = when {
+        b >= 1_073_741_824L -> String.format("%.2f GB", b / 1_073_741_824.0)
+        b >= 1_048_576L -> String.format("%.1f MB", b / 1_048_576.0)
+        b >= 1024L -> String.format("%.1f KB", b / 1024.0)
+        else -> "$b B"
     }
 
     override fun onDestroy() {

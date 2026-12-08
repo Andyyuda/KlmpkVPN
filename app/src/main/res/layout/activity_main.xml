@@ -18,7 +18,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v65 (ping, clear log, SSH SlowDNS fix)"
+        android:text="Owner: Andyyuda — v66 (dnstt 1FTunnel + failover type)"
         android:textSize="13sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"
@@ -149,6 +149,25 @@
         android:textStyle="bold"
         android:paddingTop="14dp"
         android:textColor="#E6B34C"/>
+
+    <CheckBox
+        android:id="@+id/cbPing"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Auto Ping (tiap 5 detik)"
+        android:textSize="13sp"
+        android:textColor="#8A93A5"
+        android:layout_marginTop="4dp"
+        android:checked="true"/>
+
+    <TextView
+        android:id="@+id/txtStats"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textSize="12sp"
+        android:textColor="#7BC96F"
+        android:fontFamily="monospace"
+        android:paddingTop="4dp"/>
 
     <ScrollView
         android:id="@+id/scLog"

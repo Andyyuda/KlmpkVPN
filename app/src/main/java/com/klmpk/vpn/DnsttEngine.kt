@@ -6,21 +6,24 @@ import android.net.LinkProperties
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 
 /**
- * SlowDNS transport (dnstt-client, https://www.bamsoftware.com/software/dnstt/).
- * Binari: jniLibs/arm64-v8a/libdnstt.so (cross-compile Go, GOOS=android).
+ * SlowDNS transport (dnstt-client fork kcp-go + uTLS, build sama dengan
+ * yang dipakai 1FTunnel).
+ * Binari: jniLibs/arm64-v8a/libdnstt.so.
  *
  * Dipanggil:
- *   dnstt-client -udp RESOLVER -pubkey HEX DOMAIN 127.0.0.1:PORT
+ *   dnstt-client -udp RESOLVER -pubkey HEX -type TYPE DOMAIN 127.0.0.1:PORT
  * Semua koneksi TCP yang diterima di 127.0.0.1:PORT diteruskan lewat
- * tunnel DNS (UDP 53 ke resolver) ke dnstt-server di VPS. Di sisi server
- * (autoscript KLMPK) stream dirouting:
- *   - domain ns-*   → sshd (mode SSH SlowDNS)
- *   - domain nsx-*  → xray-route per path (/vmess /vless /trojan → injector)
+ * tunnel DNS (UDP 53 ke resolver) ke dnstt-server di VPS.
  *
- * Resolver kosong = AUTO: pakai DNS server jaringan aktif (dipanggil sebelum
- * VPN naik, jadi masih jaringan asli), fallback 8.8.8.8:53.
+ * Pola 1FTunnel: record type DNS dicoba satu per satu (1F → AAAA → NULL →
+ * TXT) sampai server benar-benar membalas. Kalau type salah, handshake DNS
+ * tidak pernah selesai dan semua koneksi lewat tunnel menggantung — itu
+ * penyebab lama "konek tapi bengong". Probe: buka TCP ke listener lokal,
+ * tunggu byte balikan (banner sshd / HTTP dari upstream). Proses mati di
+ * tengah jalan → restart otomatis dengan type terpilih.
  */
 class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
@@ -28,9 +31,15 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         // Port lokal tempat dnstt-client menerima koneksi TCP.
         const val PORT = 7505
         const val FALLBACK_RESOLVER = "8.8.8.8:53"
+
+        // Urutan mencoba = urutan UI 1FTunnel (1F / AAAA / NULL / TXT).
+        private val TYPES = listOf("1F", "AAAA", "NULL", "TXT")
+        private const val PROBE_MS = 12000L
+        private const val RESTART_MAX = 5
     }
 
     private var process: Process? = null
+    private var chosenType: String = ""
 
     @Volatile
     var ready = false
@@ -49,48 +58,140 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             return false
         }
         val res = resolveResolver()
-        val listen = "127.0.0.1:$PORT"
-        LogBus.post("dnstt-client: NS=$ns resolver=$res listen=$listen")
-        val pb = ProcessBuilder(
-            bin.absolutePath,
-            "-udp", res,
-            "-pubkey", pub,
-            ns,
-            listen
-        ).redirectErrorStream(true)
-        val p = try {
-            pb.start()
-        } catch (t: Throwable) {
-            LogBus.post("Gagal menjalankan dnstt-client: ${t.message}")
-            return false
-        }
-        process = p
-        Thread {
-            try {
-                p.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line -> if (line.isNotBlank()) LogBus.post("dnstt: $line") }
-                }
-            } catch (_: Exception) {
-            }
-        }.start()
-        // tunnel DNS butuh beberapa detik handshake pertama (MTU 1232)
-        for (i in 1..48) {
-            if (isPortOpen("127.0.0.1", PORT)) {
+        LogBus.post("dnstt-client: NS=$ns resolver=$res listen=127.0.0.1:$PORT")
+
+        for (type in TYPES) {
+            val p = launch(bin.absolutePath, res, ns, pub, type)
+            if (p == null) continue
+            if (probe(p, type)) {
+                chosenType = type
+                process = p
                 ready = true
-                LogBus.post("SlowDNS siap (tunnel TCP 127.0.0.1:$PORT ↔ NS $ns)")
+                watch(p, bin.absolutePath, res, ns, pub, type)
+                LogBus.post("SlowDNS memilih $type — tunnel TCP 127.0.0.1:$PORT ↔ NS $ns")
                 return true
             }
-            Thread.sleep(250)
+            kill(p)
+            LogBus.post("SlowDNS $type gagal — mencoba tipe berikutnya…")
         }
-        LogBus.post("dnstt-client tidak siap dalam 12 detik")
+        LogBus.post("SlowDNS gagal: tidak ada record type yang dibalas server " +
+            "(${TYPES.joinToString("/")}). Cek resolver carrier, NS domain dan public key.")
         return false
     }
 
+    private fun launch(binPath: String, res: String, ns: String, pub: String, type: String): Process? {
+        return try {
+            ProcessBuilder(
+                binPath,
+                "-udp", res,
+                "-pubkey", pub,
+                "-type", type,
+                ns,
+                "127.0.0.1:$PORT"
+            ).redirectErrorStream(true).start()
+        } catch (t: Throwable) {
+            LogBus.post("Gagal menjalankan dnstt-client ($type): ${t.message}")
+            null
+        }
+    }
+
+    /**
+     * Probe per type: tunggu listener lokal hidup, lalu buka TCP lewat tunnel
+     * dan tunggu balasan dari arah server. Byte (banner/HTTP) atau EOF = type
+     * jalan. Timeout tanpa balasan = type salah / tunnel mati → coba berikut.
+     */
+    private fun probe(p: Process, type: String): Boolean {
+        val deadline = System.currentTimeMillis() + PROBE_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (!p.isAlive) {
+                LogBus.post("dnstt $type: binary keluar (exit ${try { p.exitValue() } catch (_: Throwable) { "?" }})")
+                return false
+            }
+            if (isPortOpen("127.0.0.1", PORT)) break
+            Thread.sleep(200)
+        }
+        if (!p.isAlive) return false
+        return try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", PORT), 3000)
+                s.soTimeout = 8000
+                val input = s.getInputStream()
+                // 1) tunggu banner (sshd kirim banner tanpa diminta)
+                var ok = readSomething(input)
+                // 2) kalau upstream nunggu input (xray-route/injector), kirim
+                //    HTTP GET — xray-route balas 400/error ws dengan cepat.
+                if (!ok) {
+                    s.getOutputStream().write("GET / HTTP/1.0\r\nHost: probe\r\n\r\n".toByteArray())
+                    s.getOutputStream().flush()
+                    ok = readSomething(input)
+                }
+                ok
+            }
+        } catch (_: SocketTimeoutException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun readSomething(input: java.io.InputStream): Boolean = try {
+        input.read()
+        true // b >= 0 = data, b == -1 = EOF — dua-duanya tanda server hidup
+    } catch (_: SocketTimeoutException) {
+        false
+    }
+
+    /**
+     * Pola 1FTunnel "Reconnecting": kalau proses dnstt mati di tengah sesi
+     * (DNS carrier sempat mati dsb.), jalankan ulang dengan type terpilih.
+     */
+    private fun watch(p: Process, binPath: String, res: String, ns: String, pub: String, type: String) {
+        Thread {
+            var attempt = 0
+            var cur = p
+            while (ready) {
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
+                if (cur.isAlive) continue
+                attempt++
+                if (attempt > RESTART_MAX) {
+                    LogBus.post("SlowDNS berhenti $RESTART_MAX× — berhenti mencoba. Tekan STOP lalu START ulang.")
+                    return@Thread
+                }
+                LogBus.post("SlowDNS engine keluar — reconnect #$attempt (type $type)…")
+                val np = launch(binPath, res, ns, pub, type) ?: continue
+                cur = np
+                if (probeShort(np)) {
+                    process = np
+                    attempt = 0
+                    LogBus.post("SlowDNS reconnect OK (type $type)")
+                } else {
+                    kill(np)
+                    LogBus.post("SlowDNS reconnect belum berhasil — coba lagi…")
+                }
+            }
+        }.start()
+    }
+
+    private fun probeShort(p: Process): Boolean {
+        val deadline = System.currentTimeMillis() + 8000
+        while (System.currentTimeMillis() < deadline) {
+            if (!p.isAlive) return false
+            if (isPortOpen("127.0.0.1", PORT)) return true
+            Thread.sleep(200)
+        }
+        return p.isAlive && isPortOpen("127.0.0.1", PORT)
+    }
+
     fun stop() {
+        ready = false
         try { process?.destroy() } catch (_: Exception) {}
         try { process?.destroyForcibly() } catch (_: Exception) {}
         process = null
-        ready = false
+    }
+
+    private fun kill(p: Process) {
+        try { p.destroy() } catch (_: Exception) {}
+        try { p.destroyForcibly() } catch (_: Exception) {}
     }
 
     private fun resolveResolver(): String {
