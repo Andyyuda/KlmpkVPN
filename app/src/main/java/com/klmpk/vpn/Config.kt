@@ -52,6 +52,41 @@ class ServerEntry(raw: JSONObject) {
         get() = (if (isSSL && sslPort.isNotEmpty()) sslPort else serverPort).toIntOrNull() ?: 22
 
     override fun toString(): String = name
+
+    /**
+     * Salinan entry dengan SlowDNS dimatikan — dipakai TunnelService untuk
+     * fallback koneksi DIRECT (ala 1FTunnel) kalau tunnel DNS tidak hidup.
+     */
+    fun directCopy(): ServerEntry {
+        val raw = JSONObject()
+        raw.put("Name", "$name (Direct)")
+        raw.put("ServerIP", serverIP)
+        raw.put("ServerPort", serverPort)
+        raw.put("SSLPort", sslPort)
+        raw.put("ProxyIP", proxyIP)
+        raw.put("ProxyPort", proxyPort)
+        raw.put("ServerUser", user)
+        raw.put("ServerPass", pass)
+        raw.put("Payload", payload)
+        raw.put("SNI", sni)
+        raw.put("Proto", proto)
+        raw.put("V2Path", v2Path)
+        raw.put("V2Host", v2Host)
+        raw.put("V2TLS", v2TLS)
+        raw.put("V2Pin", v2Pin)
+        raw.put("V2Net", v2Net)
+        raw.put("V2Aid", v2Aid)
+        raw.put("V2Flow", v2Flow)
+        raw.put("V2Pbk", v2Pbk)
+        raw.put("V2Sid", v2Sid)
+        raw.put("V2Fp", v2Fp)
+        raw.put("V2Alpn", v2Alpn)
+        raw.put("SsMethod", ssMethod)
+        raw.put("SDNS", "false")
+        raw.put("isSSL", isSSL)
+        raw.put("Custom", custom)
+        return ServerEntry(raw)
+    }
 }
 
 object Config {

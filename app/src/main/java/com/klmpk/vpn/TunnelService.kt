@@ -197,7 +197,8 @@ class TunnelService : VpnService() {
         super.onRevoke()
     }
 
-    private fun runTunnel(entry: ServerEntry) {
+    private fun runTunnel(orig: ServerEntry) {
+        var entry = orig
         try {
             // Tunnel lama mungkin sedang di-teardown (STOP dipencet tepat sebelum
             // START). Tunggu sampai beres supaya tidak saling menutup fd/engine.
@@ -212,15 +213,20 @@ class TunnelService : VpnService() {
 
             // SlowDNS transport: nyalakan tunnel DNS (dnstt-client) SEBELUM
             // engine utama — SSH/Xray akan menghubungi 127.0.0.1:DnsttEngine.PORT.
-            // Dijalankan sebelum establish() supaya resolver AUTO masih deteksi
-            // DNS jaringan asli (bukan VPN).
+            // start() menguji tunnel dengan probe nyata (banner SSH / respons
+            // ws) + kaskade resolver (IP server :53 → DNS device → 8.8.8.8).
+            // Kalau tunnel DNS mati di sisi server, jangan buang waktu:
+            // fallback ke koneksi DIRECT (ala 1FTunnel yang mengabaikan
+            // field SlowDNS dan konek langsung ke server).
             if (entry.sdns) {
                 val d = DnsttEngine(applicationContext, entry)
                 dnsttEngine = d
                 if (!d.start()) {
-                    LogBus.post("SlowDNS engine gagal — tunnel dihentikan.")
-                    stopTunnel()
-                    return
+                    LogBus.post("SlowDNS tidak hidup — fallback koneksi DIRECT (ala 1FTunnel)…")
+                    d.stop()
+                    dnsttEngine = null
+                    entry = entry.directCopy()
+                    LogBus.post("Mode efektif: ${entry.modeLabel} → ${entry.serverIP}:${entry.connectPort}")
                 }
             }
 
@@ -345,14 +351,16 @@ class TunnelService : VpnService() {
     }
 
     /**
-     * Ping server tiap 5 detik selama tunnel aktif (ala 1FTunnel), boleh
-     * dimatikan dari ceklist. Berlaku untuk semua mode: SSH/SSL → TCP
-     * server:port, VMess/VLESS (Xray) → TCP server:port, SlowDNS → NS
-     * domain port 53 (jalur yang benar-benar dipakai tunnel).
+     * Ping tiap 5 detik selama tunnel aktif (ala 1FTunnel), boleh dimatikan
+     * dari ceklist. SlowDNS aktif → RTT query DNS UDP ke resolver dnstt —
+     * jalur yang benar-benar ditunggangi tunnel (bukan TCP ke NS domain
+     * yang sering tidak punya A record, bikin ping selalu kosong). Mode
+     * lain → TCP server:port.
      */
     private fun startAutoPing(entry: ServerEntry) {
-        val target = if (entry.sdns) entry.sdnsNs.ifEmpty { entry.serverIP } else entry.serverIP
-        val port = if (entry.sdns) 53 else entry.connectPort
+        val d = dnsttEngine
+        val dnsPing = entry.sdns && d?.ready == true && d.resolverAddr.isNotBlank()
+        val dnsHost = entry.sdnsNs.ifEmpty { entry.serverIP }
         Thread {
             while (isRunning) {
                 try {
@@ -361,16 +369,26 @@ class TunnelService : VpnService() {
                     return@Thread
                 }
                 if (!isRunning || !autoPing) continue
-                val ms = pingTcp(target, port)
+                val ms = if (dnsPing && d != null) {
+                    pingDnsRtt(d.resolverAddr, dnsHost)
+                } else {
+                    pingTcp(entry.serverIP, entry.connectPort)
+                }
                 if (ms >= 0) {
                     lastPingMs = ms
                     pingSum += ms
                     pingCount++
                     pingAvgMs = pingSum / pingCount
-                    LogBus.post("Ping Server (TCP): $ms ms")
+                    LogBus.post(
+                        if (dnsPing) "Ping SlowDNS (DNS RTT): $ms ms"
+                        else "Ping Server (TCP): $ms ms"
+                    )
                 } else {
                     lastPingMs = -1L
-                    LogBus.post("Ping Server (TCP): gagal (timeout 4s)")
+                    LogBus.post(
+                        if (dnsPing) "Ping SlowDNS (DNS RTT): gagal (timeout 3s)"
+                        else "Ping Server (TCP): gagal (timeout 4s)"
+                    )
                 }
             }
         }.start()
@@ -382,6 +400,45 @@ class TunnelService : VpnService() {
             it.connect(java.net.InetSocketAddress(host, port), 4000)
         }
         android.os.SystemClock.elapsedRealtime() - t0
+    } catch (_: Throwable) {
+        -1
+    }
+
+    /**
+     * RTT satu query DNS (UDP 53) ke resolver — dipakai mode SlowDNS.
+     * Tunnel dnstt menunggangi jalur UDP 53 ini, jadi angkanya paling jujur.
+     */
+    private fun pingDnsRtt(resolver: String, host: String): Long = try {
+        val ip = resolver.substringBeforeLast(':').removeSurrounding("[", "]")
+        val port = resolver.substringAfterLast(':').toIntOrNull() ?: 53
+        val name = host.ifEmpty { "connectivity.klmpk.vpn" }
+        val labels = name.split('.').filter { it.isNotEmpty() }
+        val buf = ByteArray(12 + name.length + labels.size + 8)
+        // header: flags RD + qdcount=1 (id boleh 0)
+        buf[2] = 0x01
+        buf[5] = 1
+        var off = 12
+        for (label in labels) {
+            buf[off++] = label.length.toByte()
+            System.arraycopy(label.toByteArray(Charsets.US_ASCII), 0, buf, off, label.length)
+            off += label.length
+        }
+        buf[off++] = 0          // root
+        buf[off++] = 0; buf[off++] = 1 // type A
+        buf[off++] = 0; buf[off++] = 1 // class IN
+        java.net.DatagramSocket().use { sock ->
+            sock.soTimeout = 3000
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            sock.send(
+                java.net.DatagramPacket(
+                    buf, off, java.net.InetAddress.getByName(ip), port
+                )
+            )
+            val rb = ByteArray(512)
+            val rp = java.net.DatagramPacket(rb, rb.size)
+            sock.receive(rp)
+            android.os.SystemClock.elapsedRealtime() - t0
+        }
     } catch (_: Throwable) {
         -1
     }
