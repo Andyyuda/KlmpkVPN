@@ -3,140 +3,371 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="20dp">
+    android:padding="14dp">
 
-    <TextView
-        android:id="@+id/txtTitle"
+    <!-- ===== Header ===== -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="KLMPK VPN"
-        android:textSize="28sp"
-        android:textStyle="bold"
-        android:textColor="#38C172"/>
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/txtTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="KLMPK VPN"
+            android:textSize="26sp"
+            android:textStyle="bold"
+            android:textColor="#38C172"/>
+
+        <TextView
+            android:id="@+id/txtVersion"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="v64"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:textColor="#38C172"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:background="@drawable/bg_btn_dark"/>
+    </LinearLayout>
 
     <TextView
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v64 (fix DNS bengong SlowDNS)"
-        android:textSize="13sp"
-        android:textColor="#8A93A5"
-        android:paddingTop="2dp"
-        android:paddingBottom="6dp"/>
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="PILIH CONFIG"
+        android:text="Owner: Andyyuda — UI Plus (auto ping • statistik)"
         android:textSize="12sp"
         android:textColor="#8A93A5"
-        android:paddingTop="8dp"/>
+        android:paddingTop="2dp"/>
 
-    <Spinner
-        android:id="@+id/spServer"
-        android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:background="#1A2029"
-        android:padding="8dp"
-        android:layout_marginTop="6dp"/>
-
-    <Button
-        android:id="@+id/btnAdd"
-        android:layout_width="match_parent"
-        android:layout_height="46dp"
-        android:layout_marginTop="10dp"
-        android:backgroundTint="#2D9CDB"
-        android:text="BUAT CONFIG"
-        android:textColor="#FFFFFF"
-        android:textSize="13sp"/>
-
+    <!-- ===== Kartu: SERVER ===== -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginTop="8dp">
+        android:orientation="vertical"
+        android:background="@drawable/bg_card"
+        android:padding="12dp"
+        android:layout_marginTop="12dp">
 
-        <Button
-            android:id="@+id/btnEdit"
-            android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_weight="1"
-            android:backgroundTint="#4A5568"
-            android:text="EDIT"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"/>
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="SERVER"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:textColor="#8A93A5"
+            android:letterSpacing="0.12"/>
 
-        <Button
-            android:id="@+id/btnImport"
-            android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:backgroundTint="#805AD5"
-            android:text="IMPORT"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"/>
+        <Spinner
+            android:id="@+id/spServer"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_input"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:layout_marginTop="8dp"/>
 
-        <Button
-            android:id="@+id/btnDelete"
-            android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:backgroundTint="#B7791F"
-            android:text="HAPUS"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"/>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="8dp">
+
+            <Button
+                android:id="@+id/btnAdd"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_dark"
+                android:backgroundTint="#2D9CDB"
+                android:text="BUAT"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"/>
+
+            <Button
+                android:id="@+id/btnImport"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_dark"
+                android:backgroundTint="#805AD5"
+                android:text="IMPORT"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"/>
+
+            <Button
+                android:id="@+id/btnEdit"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_dark"
+                android:text="EDIT"
+                android:textColor="#C7CFDD"
+                android:textSize="12sp"/>
+
+            <Button
+                android:id="@+id/btnDelete"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_dark"
+                android:text="HAPUS"
+                android:textColor="#E8A0A0"
+                android:textSize="12sp"/>
+        </LinearLayout>
     </LinearLayout>
 
-    <Button
-        android:id="@+id/btnStart"
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:layout_marginTop="14dp"
-        android:backgroundTint="#38C172"
-        android:text="START"
-        android:textStyle="bold"
-        android:textColor="#0E1116"
-        android:textSize="16sp"/>
-
-    <Button
-        android:id="@+id/btnStop"
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:layout_marginTop="10dp"
-        android:backgroundTint="#E23D3D"
-        android:text="STOP"
-        android:textStyle="bold"
-        android:textColor="#FFFFFF"
-        android:textSize="16sp"/>
-
-    <TextView
-        android:id="@+id/txtStatus"
+    <!-- ===== Kartu: KONEKSI ===== -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Status: DISCONNECTED"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        android:paddingTop="14dp"
-        android:textColor="#E6B34C"/>
+        android:orientation="vertical"
+        android:background="@drawable/bg_card"
+        android:padding="12dp"
+        android:layout_marginTop="10dp">
 
-    <ScrollView
-        android:id="@+id/scLog"
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <View
+                android:id="@+id/dotStatus"
+                android:layout_width="10dp"
+                android:layout_height="10dp"
+                android:background="@drawable/bg_dot"
+                android:backgroundTint="#E23D3D"/>
+
+            <TextView
+                android:id="@+id/txtStatus"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:text="DISCONNECTED"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:textColor="#E6B34C"
+                android:maxLines="1"
+                android:ellipsize="end"/>
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btnConnect"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="10dp"
+            android:stateListAnimator="@null"
+            android:background="@drawable/bg_btn_green"
+            android:text="CONNECT"
+            android:textStyle="bold"
+            android:textColor="#0E1116"
+            android:textSize="16sp"/>
+
+        <!-- Statistik realtime: durasi, ping, download, upload -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="DURASI"
+                    android:textSize="10sp"
+                    android:textColor="#8A93A5"
+                    android:letterSpacing="0.1"/>
+
+                <TextView
+                    android:id="@+id/txtDurasi"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:textColor="#E6E9EF"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="PING"
+                    android:textSize="10sp"
+                    android:textColor="#8A93A5"
+                    android:letterSpacing="0.1"/>
+
+                <TextView
+                    android:id="@+id/txtPing"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:textColor="#38C172"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="8dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="DOWNLOAD"
+                    android:textSize="10sp"
+                    android:textColor="#8A93A5"
+                    android:letterSpacing="0.1"/>
+
+                <TextView
+                    android:id="@+id/txtDl"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:textColor="#7BC96F"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="UPLOAD"
+                    android:textSize="10sp"
+                    android:textColor="#8A93A5"
+                    android:letterSpacing="0.1"/>
+
+                <TextView
+                    android:id="@+id/txtUl"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:textColor="#5BA8D0"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <CheckBox
+            android:id="@+id/cbPing"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Auto Ping tiap 5 detik"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"
+            android:layout_marginTop="2dp"
+            android:checked="true"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="4dp">
+
+            <Button
+                android:id="@+id/btnPingNow"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_dark"
+                android:text="PING SEKARANG"
+                android:textColor="#C7CFDD"
+                android:textSize="12sp"/>
+
+            <Button
+                android:id="@+id/btnClear"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_dark"
+                android:text="BERSIHKAN LOG"
+                android:textColor="#C7CFDD"
+                android:textSize="12sp"/>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- ===== Kartu: LOG ===== -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="#12161D"
-        android:layout_marginTop="10dp">
+        android:orientation="vertical"
+        android:background="@drawable/bg_card"
+        android:padding="10dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginBottom="6dp">
 
         <TextView
-            android:id="@+id/txtLog"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="monospace"
+            android:text="LOG AKTIVITAS"
             android:textSize="11sp"
-            android:textColor="#7BC96F"
-            android:padding="8dp"
-            android:text="KLMPK VPN siap.\n"/>
-    </ScrollView>
+            android:textStyle="bold"
+            android:textColor="#8A93A5"
+            android:letterSpacing="0.12"/>
+
+        <ScrollView
+            android:id="@+id/scLog"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_marginTop="6dp">
+
+            <TextView
+                android:id="@+id/txtLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textSize="11sp"
+                android:textColor="#7BC96F"
+                android:text="KLMPK VPN siap.\n"/>
+        </ScrollView>
+    </LinearLayout>
 </LinearLayout>

@@ -37,11 +37,23 @@ class MainActivity : Activity() {
     private lateinit var btnEdit: Button
     private lateinit var btnImport: Button
     private lateinit var btnDelete: Button
-    private lateinit var btnStart: Button
-    private lateinit var btnStop: Button
+    private lateinit var btnConnect: Button
+    private lateinit var dotStatus: View
+    private lateinit var cbPing: CheckBox
+    private lateinit var btnPingNow: Button
+    private lateinit var btnClear: Button
     private lateinit var txtStatus: TextView
+    private lateinit var txtDurasi: TextView
+    private lateinit var txtPing: TextView
+    private lateinit var txtDl: TextView
+    private lateinit var txtUl: TextView
     private lateinit var txtLog: TextView
     private lateinit var scLog: ScrollView
+
+    // statistik sesi: counter RX/TX detik lalu + ping manual terakhir
+    private var lastRx = 0L
+    private var lastTx = 0L
+    private var manualPingMs = -1L
 
     // field dialog config
     private lateinit var dlgName: EditText
@@ -85,9 +97,16 @@ class MainActivity : Activity() {
         btnEdit = findViewById(R.id.btnEdit)
         btnImport = findViewById(R.id.btnImport)
         btnDelete = findViewById(R.id.btnDelete)
-        btnStart = findViewById(R.id.btnStart)
-        btnStop = findViewById(R.id.btnStop)
+        btnConnect = findViewById(R.id.btnConnect)
+        dotStatus = findViewById(R.id.dotStatus)
+        cbPing = findViewById(R.id.cbPing)
+        btnPingNow = findViewById(R.id.btnPingNow)
+        btnClear = findViewById(R.id.btnClear)
         txtStatus = findViewById(R.id.txtStatus)
+        txtDurasi = findViewById(R.id.txtDurasi)
+        txtPing = findViewById(R.id.txtPing)
+        txtDl = findViewById(R.id.txtDl)
+        txtUl = findViewById(R.id.txtUl)
         txtLog = findViewById(R.id.txtLog)
         scLog = findViewById(R.id.scLog)
 
@@ -101,10 +120,28 @@ class MainActivity : Activity() {
         }
         btnDelete.setOnClickListener { confirmDelete() }
         btnImport.setOnClickListener { openImportDialog() }
-        btnStart.setOnClickListener { onStartClicked() }
-        btnStop.setOnClickListener {
-            TunnelService.requestStop()
-            Toast.makeText(this, "Menghentikan tunnel…", Toast.LENGTH_SHORT).show()
+        // Satu tombol: CONNECT saat mati, DISCONNECT saat tunnel aktif.
+        btnConnect.setOnClickListener {
+            if (TunnelService.isRunning) {
+                TunnelService.requestStop()
+                Toast.makeText(this, "Menghentikan tunnel…", Toast.LENGTH_SHORT).show()
+            } else {
+                onStartClicked()
+            }
+        }
+        // Auto ping on/off — persist agar ikut kondisi sebelumnya saat reconnect.
+        val prefsPing = getSharedPreferences("klmpk_state", MODE_PRIVATE)
+        cbPing.isChecked = prefsPing.getBoolean("auto_ping", true)
+        cbPing.setOnCheckedChangeListener { _, checked ->
+            TunnelService.autoPing = checked
+            prefsPing.edit().putBoolean("auto_ping", checked).apply()
+            LogBus.post(if (checked) "Auto ping dinyalakan (tiap 5 detik)." else "Auto ping dimatikan.")
+        }
+        // Ping sekali langsung ke server config terpilih — bisa sebelum connect.
+        btnPingNow.setOnClickListener { pingNow() }
+        btnClear.setOnClickListener {
+            LogBus.clear()
+            txtLog.text = "Log dibersihkan.\n"
         }
 
         loadConfigs()
@@ -653,13 +690,117 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         val c = configs.getOrNull(selectedIndex)
+        val running = TunnelService.isRunning
         val status = when {
-            TunnelService.isRunning && c != null ->
-                "Status: AKTIF — ${ConfigStore.modeLabel(c)} (${c.host}:${c.port})"
-            TunnelService.isRunning -> "Status: AKTIF"
-            else -> "Status: DISCONNECTED"
+            running && c != null ->
+                "AKTIF — ${ConfigStore.modeLabel(c)} (${c.host}:${c.port})"
+            running -> "AKTIF"
+            else -> "DISCONNECTED"
         }
         txtStatus.text = status
+        // Titik status + tombol besar ikut kondisi tunnel.
+        if (running) {
+            dotStatus.background.setTint(0xFF38C172.toInt())
+            btnConnect.setBackgroundResource(R.drawable.bg_btn_red)
+            btnConnect.text = "DISCONNECT"
+        } else {
+            dotStatus.background.setTint(0xFFE23D3D.toInt())
+            btnConnect.setBackgroundResource(R.drawable.bg_btn_green)
+            btnConnect.text = "CONNECT"
+        }
+        updateStats()
+    }
+
+    /**
+     * Timer durasi pemakaian + statistik download/upload realtime.
+     * Counter per-UID TrafficStats — trafik TUN dihitung ke UID app ini.
+     */
+    private fun updateStats() {
+        if (!TunnelService.isRunning || TunnelService.startedAt == 0L) {
+            txtDurasi.text = "—"
+            txtPing.text = if (manualPingMs >= 0) "$manualPingMs ms" else "—"
+            txtDl.text = "—"
+            txtUl.text = "—"
+            lastRx = 0L
+            lastTx = 0L
+            return
+        }
+        val el = System.currentTimeMillis() - TunnelService.startedAt
+        txtDurasi.text = String.format(
+            "%02d:%02d:%02d", el / 3600000, (el / 60000) % 60, (el / 1000) % 60
+        )
+        txtPing.text = if (TunnelService.lastPingMs >= 0)
+            "${TunnelService.lastPingMs} ms" else "…"
+        val rx = if (TunnelService.uid >= 0)
+            (android.net.TrafficStats.getUidRxBytes(TunnelService.uid) - TunnelService.baseRx).coerceAtLeast(0)
+        else
+            (android.net.TrafficStats.getTotalRxBytes() - TunnelService.baseRx).coerceAtLeast(0)
+        val tx = if (TunnelService.uid >= 0)
+            (android.net.TrafficStats.getUidTxBytes(TunnelService.uid) - TunnelService.baseTx).coerceAtLeast(0)
+        else
+            (android.net.TrafficStats.getTotalTxBytes() - TunnelService.baseTx).coerceAtLeast(0)
+        var rxSpeed = 0L
+        var txSpeed = 0L
+        if (lastRx > 0 || lastTx > 0) {
+            rxSpeed = (rx - lastRx).coerceAtLeast(0)
+            txSpeed = (tx - lastTx).coerceAtLeast(0)
+        }
+        lastRx = rx
+        lastTx = tx
+        txtDl.text = "${fmtBytes(rx)} (${fmtBytes(rxSpeed)}/s)"
+        txtUl.text = "${fmtBytes(tx)} (${fmtBytes(txSpeed)}/s)"
+    }
+
+    private fun fmtBytes(b: Long): String = when {
+        b >= 1_073_741_824L -> String.format("%.2fGB", b / 1_073_741_824.0)
+        b >= 1_048_576L -> String.format("%.1fMB", b / 1_048_576.0)
+        b >= 1024L -> String.format("%.1fKB", b / 1024.0)
+        else -> "${b}B"
+    }
+
+    /**
+     * Ping manual sekali langsung ke server config terpilih (bisa sebelum
+     * tunnel aktif) — SSH/SSL/Xray → TCP host:port, SlowDNS → NS:53.
+     */
+    private fun pingNow() {
+        val c = configs.getOrNull(selectedIndex)
+        if (c == null) {
+            Toast.makeText(this, "Belum ada config — buat config dulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val entry = ConfigStore.toServerEntry(c)
+        if (entry == null || !entry.usable) {
+            Toast.makeText(this, "Config tidak valid", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val target = if (entry.sdns) entry.sdnsNs.ifEmpty { entry.serverIP } else entry.serverIP
+        val port = if (entry.sdns) 53 else entry.connectPort
+        LogBus.post("Ping manual $target:$port …")
+        btnPingNow.isEnabled = false
+        Thread {
+            val ms = pingTcpNow(target, port)
+            runOnUiThread {
+                btnPingNow.isEnabled = true
+                if (ms >= 0) {
+                    manualPingMs = ms
+                    if (!TunnelService.isRunning) txtPing.text = "$ms ms"
+                    LogBus.post("Ping $target:$port: $ms ms")
+                } else {
+                    LogBus.post("Ping $target:$port: gagal (timeout 4s)")
+                    Toast.makeText(this, "Ping gagal — server tidak merespon", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun pingTcpNow(host: String, port: Int): Long = try {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        java.net.Socket().use {
+            it.connect(java.net.InetSocketAddress(host, port), 4000)
+        }
+        android.os.SystemClock.elapsedRealtime() - t0
+    } catch (_: Throwable) {
+        -1
     }
 
     override fun onDestroy() {

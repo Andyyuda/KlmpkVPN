@@ -26,6 +26,41 @@ class TunnelService : VpnService() {
         var isRunning = false
             private set
 
+        // Auto ping (ala 1FTunnel): ping server tiap 5 detik selama tunnel
+        // aktif. Bisa dimatikan dari ceklist di layar utama.
+        @Volatile
+        var autoPing = true
+        const val PING_INTERVAL_MS = 5000L
+
+        // Untuk timer durasi + statistik traffic realtime di UI.
+        @Volatile
+        var startedAt = 0L
+        @Volatile
+        var baseRx = -1L
+        @Volatile
+        var baseTx = -1L
+        @Volatile
+        var uid = -1
+
+        // Hasil ping terakhir + rata-rata (dibaca UI tiap detik).
+        @Volatile
+        var lastPingMs = -1L
+        @Volatile
+        var pingAvgMs = -1L
+        private var pingSum = 0L
+        private var pingCount = 0L
+
+        fun resetSessionStats() {
+            startedAt = 0L
+            baseRx = -1L
+            baseTx = -1L
+            uid = -1
+            lastPingMs = -1L
+            pingAvgMs = -1L
+            pingSum = 0L
+            pingCount = 0L
+        }
+
         private val stopRequested = AtomicBoolean(false)
         private var serviceRef: TunnelService? = null
 
@@ -234,8 +269,21 @@ class TunnelService : VpnService() {
                 return
             }
             isRunning = true
+            startedAt = System.currentTimeMillis()
+            uid = android.os.Process.myUid()
+            baseRx = android.net.TrafficStats.getUidRxBytes(uid)
+            baseTx = android.net.TrafficStats.getUidTxBytes(uid)
+            if (baseRx < 0 || baseTx < 0) {
+                // Perangkat tidak mendukung counter per-UID — fallback total
+                // perangkat (tetap informatif).
+                baseRx = android.net.TrafficStats.getTotalRxBytes()
+                baseTx = android.net.TrafficStats.getTotalTxBytes()
+                uid = -1
+            }
+            autoPing = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("auto_ping", true)
             LogBus.post("KLMPK VPN AKTIF ✓ trafik lewat ${entry.serverIP} (${entry.modeLabel})")
             updateNotif("AKTIF — ${entry.modeLabel} → ${entry.serverIP}")
+            startAutoPing(entry)
             while (isRunning && hev.htproxy.TProxyService.TProxyIsRunning()) {
                 Thread.sleep(1000)
             }
@@ -245,6 +293,48 @@ class TunnelService : VpnService() {
         } finally {
             cleanup()
         }
+    }
+
+    /**
+     * Ping server tiap 5 detik selama tunnel aktif (ala 1FTunnel), boleh
+     * dimatikan dari ceklist. Berlaku untuk semua mode: SSH/SSL → TCP
+     * server:port, VMess/VLESS (Xray) → TCP server:port, SlowDNS → NS
+     * domain port 53 (jalur yang benar-benar dipakai tunnel).
+     */
+    private fun startAutoPing(entry: ServerEntry) {
+        val target = if (entry.sdns) entry.sdnsNs.ifEmpty { entry.serverIP } else entry.serverIP
+        val port = if (entry.sdns) 53 else entry.connectPort
+        Thread {
+            while (isRunning) {
+                try {
+                    Thread.sleep(PING_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                if (!isRunning || !autoPing) continue
+                val ms = pingTcp(target, port)
+                if (ms >= 0) {
+                    lastPingMs = ms
+                    pingSum += ms
+                    pingCount++
+                    pingAvgMs = pingSum / pingCount
+                    LogBus.post("Ping Server (TCP): $ms ms")
+                } else {
+                    lastPingMs = -1L
+                    LogBus.post("Ping Server (TCP): gagal (timeout 4s)")
+                }
+            }
+        }.start()
+    }
+
+    private fun pingTcp(host: String, port: Int): Long = try {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        java.net.Socket().use {
+            it.connect(java.net.InetSocketAddress(host, port), 4000)
+        }
+        android.os.SystemClock.elapsedRealtime() - t0
+    } catch (_: Throwable) {
+        -1
     }
 
     private fun hevConfig(socksPort: Int, mtu: Int): String = """
@@ -296,6 +386,7 @@ class TunnelService : VpnService() {
 
     private fun cleanup() {
         releaseWakeLock()
+        resetSessionStats()
         try { sshEngine?.stop() } catch (_: Exception) {}
         try { xrayEngine?.stop() } catch (_: Exception) {}
         try { dnsttEngine?.stop() } catch (_: Exception) {}

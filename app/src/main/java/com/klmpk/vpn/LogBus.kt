@@ -21,4 +21,9 @@ object LogBus {
 
     @Synchronized
     fun snapshot(): String = lines.joinToString("\n")
+
+    @Synchronized
+    fun clear() {
+        lines.clear()
+    }
 }
