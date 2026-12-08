@@ -155,6 +155,14 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 p.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
                         if (line.isBlank()) return@forEach
+                        // Noise stream (difilter ala NS Tunnel Pro): begin/end
+                        // stream + "connection reset by peer" berasal dari
+                        // koneksi probe/tes milik app sendiri yang dibuka lalu
+                        // ditutup setelah banner terbaca — bukan error jaringan.
+                        if (line.contains("begin stream ") ||
+                            line.contains("end stream ") ||
+                            line.contains("connection reset by peer")
+                        ) return@forEach
                         LogBus.post("dnstt: $line")
                         val m = okRegex.find(line)
                         if (m != null) {
