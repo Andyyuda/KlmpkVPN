@@ -1,8 +1,6 @@
 # KLMPK VPN
 
 Aplikasi VPN Android untuk jaringan KLMPK — Owner: **Andyyuda**.
-
-Gabungan gaya **1FTunnel** (config manual, payload/bug injek) dan **IDLVPN**
 (mesin SSH + V2Ray/Xray + tun2socks), dibuat untuk kebutuhan internal komunitas.
 
 ## Fitur
