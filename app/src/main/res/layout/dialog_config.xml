@@ -183,6 +183,122 @@
             android:hint="/pathws"
             android:visibility="gone"/>
 
+        <TextView
+            android:id="@+id/lblHostHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Host header"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"
+            android:paddingTop="10dp"
+            android:visibility="gone"/>
+
+        <EditText
+            android:id="@+id/edCfgHostHeader"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#1A2029"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textSize="14sp"
+            android:layout_marginTop="4dp"
+            android:hint="host header WS (misal domain xray)"
+            android:visibility="gone"/>
+
+        <CheckBox
+            android:id="@+id/cbCfgSlowdns"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Transport SlowDNS (tunnel DNS)"
+            android:textSize="14sp"
+            android:textColor="#D9E2EC"
+            android:paddingTop="8dp"/>
+
+        <LinearLayout
+            android:id="@+id/boxSlowdns"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Nameserver (NS domain)"
+                android:textSize="12sp"
+                android:textColor="#8A93A5"/>
+
+            <EditText
+                android:id="@+id/edCfgNsDomain"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="#1A2029"
+                android:padding="10dp"
+                android:singleLine="true"
+                android:textSize="14sp"
+                android:layout_marginTop="4dp"
+                android:hint="misal: nsx-xxxx.klmpk.biz.id"/>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingTop="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.2"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Public Key"
+                        android:textSize="12sp"
+                        android:textColor="#8A93A5"/>
+
+                    <EditText
+                        android:id="@+id/edCfgPubKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:background="#1A2029"
+                        android:padding="10dp"
+                        android:singleLine="true"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:layout_marginTop="4dp"
+                        android:hint="64 hex dari autoscript"/>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="10dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="DNS resolver"
+                        android:textSize="12sp"
+                        android:textColor="#8A93A5"/>
+
+                    <EditText
+                        android:id="@+id/edCfgResolver"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:background="#1A2029"
+                        android:padding="10dp"
+                        android:singleLine="true"
+                        android:textSize="14sp"
+                        android:layout_marginTop="4dp"
+                        android:hint="kosong = AUTO"/>
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
         <CheckBox
             android:id="@+id/cbCfgCustom"
             android:layout_width="match_parent"

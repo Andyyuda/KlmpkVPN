@@ -29,6 +29,10 @@ class ServerEntry(raw: JSONObject) {
     val v2Fp: String = raw.optString("V2Fp").ifEmpty { "chrome" }
     val v2Alpn: String = raw.optString("V2Alpn")
     val ssMethod: String = raw.optString("SsMethod")
+    val sdns: Boolean = raw.optString("SDNS") == "true"
+    val sdnsNs: String = raw.optString("SDNS_NS")
+    val sdnsPub: String = raw.optString("SDNS_PUB")
+    val sdnsRes: String = raw.optString("SDNS_RES")
     val isSSL: Boolean = raw.optString("isSSL") == "true"
     val custom: Boolean = raw.optString("Custom") == "true"
 

@@ -41,6 +41,7 @@ class TunnelService : VpnService() {
 
     private var sshEngine: SshEngine? = null
     private var xrayEngine: XrayEngine? = null
+    private var dnsttEngine: DnsttEngine? = null
     private var wakeLock: PowerManager.WakeLock? = null
     // fd TUN hasil establish().detachFd() — selama fd ini terbuka antarmuka
     // VPN tetap hidup di status bar. Tun2socks (hev) TIDAK menutupnya saat
@@ -167,6 +168,20 @@ class TunnelService : VpnService() {
             LogBus.post("Mode: ${entry.modeLabel} → ${entry.serverIP}:${entry.serverPort}")
             if (entry.proto == "ssh") LogBus.post("Akun: ${entry.user}")
 
+            // SlowDNS transport: nyalakan tunnel DNS (dnstt-client) SEBELUM
+            // engine utama — SSH/Xray akan menghubungi 127.0.0.1:DnsttEngine.PORT.
+            // Dijalankan sebelum establish() supaya resolver AUTO masih deteksi
+            // DNS jaringan asli (bukan VPN).
+            if (entry.sdns) {
+                val d = DnsttEngine(applicationContext, entry)
+                dnsttEngine = d
+                if (!d.start()) {
+                    LogBus.post("SlowDNS engine gagal — tunnel dihentikan.")
+                    stopTunnel()
+                    return
+                }
+            }
+
             val engineReady = when (entry.proto) {
                 "vmess", "vless" -> {
                     val x = XrayEngine(applicationContext, entry, SOCKS_PORT)
@@ -281,8 +296,10 @@ class TunnelService : VpnService() {
         releaseWakeLock()
         try { sshEngine?.stop() } catch (_: Exception) {}
         try { xrayEngine?.stop() } catch (_: Exception) {}
+        try { dnsttEngine?.stop() } catch (_: Exception) {}
         sshEngine = null
         xrayEngine = null
+        dnsttEngine = null
         // Backstop kalau tunnel berakhir sendiri (engine mati) tanpa STOP:
         // pastikan native berhenti dan fd TUN ditutup.
         try {

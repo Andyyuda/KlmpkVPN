@@ -18,7 +18,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v62 (config manual + import link)"
+        android:text="Owner: Andyyuda — v63 (SlowDNS + host header)"
         android:textSize="13sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"

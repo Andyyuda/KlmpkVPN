@@ -36,7 +36,11 @@ object ConfigStore {
         val sid: String = "",           // reality short id
         val fp: String = "",            // reality utls fingerprint
         val alpn: String = "",
-        val method: String = ""         // cipher shadowsocks
+        val method: String = "",        // cipher shadowsocks
+        val slowDns: Boolean = false,   // transport SlowDNS (dnstt)
+        val nsDomain: String = "",      // Nameserver dnstt (ns-*/nsx-*.domain)
+        val pubKey: String = "",        // public key dnstt (64 hex)
+        val dnsResolver: String = ""    // resolver DNS (kosong = AUTO)
     )
 
     private const val FILE = "user_configs.json"
@@ -73,7 +77,11 @@ object ConfigStore {
                         sid = o.optString("sid"),
                         fp = o.optString("fp"),
                         alpn = o.optString("alpn"),
-                        method = o.optString("method")
+                        method = o.optString("method"),
+                        slowDns = o.optBoolean("slowDns", false),
+                        nsDomain = o.optString("nsDomain"),
+                        pubKey = o.optString("pubKey"),
+                        dnsResolver = o.optString("dnsResolver")
                     )
                 )
             }
@@ -112,18 +120,25 @@ object ConfigStore {
                     .put("fp", c.fp)
                     .put("alpn", c.alpn)
                     .put("method", c.method)
+                    .put("slowDns", c.slowDns)
+                    .put("nsDomain", c.nsDomain)
+                    .put("pubKey", c.pubKey)
+                    .put("dnsResolver", c.dnsResolver)
             )
         }
         java.io.File(ctx.filesDir, FILE).writeText(arr.toString())
     }
 
-    fun modeLabel(c: UserConfig): String = when (c.proto) {
-        "vmess" -> if (c.net == "grpc") "VMess gRPC" else if (c.net == "xhttp") "VMess XHTTP" else if (c.tls) "VMess WS-TLS" else "VMess WS"
-        "vless" -> if (c.net == "grpc") "VLESS gRPC" else if (c.pbk.isNotEmpty()) "VLESS Reality" else if (c.tls) "VLESS WS-TLS" else "VLESS WS"
-        "trojan" -> "Trojan"
-        "ss" -> "Shadowsocks"
-        "ssl" -> "SSH SSL/SNI"
-        else -> "SSH"
+    fun modeLabel(c: UserConfig): String {
+        val sd = if (c.slowDns) " +SlowDNS" else ""
+        return when (c.proto) {
+            "vmess" -> (if (c.net == "grpc") "VMess gRPC" else if (c.net == "xhttp") "VMess XHTTP" else if (c.tls) "VMess WS-TLS" else "VMess WS") + sd
+            "vless" -> (if (c.net == "grpc") "VLESS gRPC" else if (c.pbk.isNotEmpty()) "VLESS Reality" else if (c.tls) "VLESS WS-TLS" else "VLESS WS") + sd
+            "trojan" -> "Trojan$sd"
+            "ss" -> "Shadowsocks$sd"
+            "ssl" -> "SSH SSL/SNI$sd"
+            else -> "SSH$sd"
+        }
     }
 
     /** Petakan config user ke ServerEntry format IDLVPN agar engine tak perlu diubah. */
@@ -140,7 +155,15 @@ object ConfigStore {
         o.put("Payload", if (c.useCustom) c.payload else "")
         o.put("ProxyIP", if (c.useCustom) c.proxyIP else "")
         o.put("ProxyPort", if (c.useCustom) c.proxyPort else "")
-        o.put("V2Path", c.v2Path.ifEmpty { if (c.net == "grpc") "klmpk-grpc" else "/" })
+        o.put("V2Path", c.v2Path.ifEmpty {
+            when {
+                c.slowDns && c.proto == "vless" -> "/vless"
+                c.slowDns && c.proto == "trojan" -> "/trojan"
+                c.slowDns -> "/vmess"
+                c.net == "grpc" -> "klmpk-grpc"
+                else -> "/"
+            }
+        })
         o.put("V2Host", c.hostHeader.ifEmpty { c.host })
         o.put("V2TLS", c.tls.toString())
         o.put("V2Net", c.net)
@@ -151,6 +174,10 @@ object ConfigStore {
         o.put("V2Fp", c.fp)
         o.put("V2Alpn", c.alpn)
         o.put("SsMethod", c.method)
+        o.put("SDNS", c.slowDns.toString())
+        o.put("SDNS_NS", c.nsDomain)
+        o.put("SDNS_PUB", c.pubKey)
+        o.put("SDNS_RES", c.dnsResolver)
         o.put("V2Pin", "")
         o.put("Custom", "false")
         return ServerEntry(o)

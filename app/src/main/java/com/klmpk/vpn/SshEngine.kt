@@ -387,6 +387,15 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
      */
     private fun buildTunnel(): Socket {
         rawPin = null
+        // SlowDNS aktif: SSH jalan di atas tunnel DNS (dnstt-client lokal),
+        // payload/proxy/bug tidak dipakai di mode ini.
+        if (entry.sdns) {
+            val s = Socket()
+            s.tcpNoDelay = true
+            LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
+            s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
+            return if (entry.isSSL) wrapTls(s) else s
+        }
         val proxyOn = entry.proxyIP.isNotEmpty() && entry.proxyPort.toIntOrNull() != null
         val payOn = entry.payload.isNotEmpty()
         val tHost = if (proxyOn) entry.proxyIP else entry.serverIP

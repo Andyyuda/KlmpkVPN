@@ -178,3 +178,33 @@ Verifikasi cepat dari luar: harusnya port 22, 80, 443, 8443 terbuka.
 - Kredit source awal app: IDLVPN (sebagaimana catatan owner)
 
 Terima kasih — KLMPK VPN oleh Andyyuda.
+
+3e) BARU DI V63 — SLOWDNS (dnstt) + HOST HEADER
+----------------------------------------------------------
+XRAY (VMess/VLESS) — sesuai 1FTunnel:
+- Field baru "Host header" di Buat/Edit Config (misal domain xray).
+- Toggle "Transport SlowDNS" + 3 field:
+    Nameserver  : domain nsx-* (blok "1FTunnel SlowDNS" di autoscript)
+    Public Key  : 64 hex (PUB_SSH dari autoscript)
+    DNS         : kosong = AUTO, atau 8.8.8.8:53
+- Di dalam tunnel: WS + path tetap (/vmess /vless /trojan), TLS
+  otomatis OFF (rute xray-route server Anda memang plain ws).
+- PALING MUDAH: import link vmess "SlowDNS Link" dari output
+  autoscript (slowdns-block xray) — field slowdns/slowdnskey di
+  dalam link terbaca otomatis, langsung jadi config +SlowDNS.
+
+SSH — "SSH SlowDNS":
+- Centang Transport SlowDNS, isi:
+    Nameserver  : domain ns-* (blok "SSH SlowDNS (ns-*)")
+    Public Key  : PUB_SSH yang sama
+    DNS         : kosong (AUTO) — sesuai panduan autoscript
+- Payload/proxy/bug TIDAK dipakai di mode ini (SSH jalan di dalam
+  tunnel DNS UDP 53 → sshd di VPS).
+- Cara kerja: app menjalankan dnstt-client (NS + pubkey + resolver)
+  → SSH lewat 127.0.0.1:7505 → VPS menerima di sshd.
+
+Catatan teknis:
+- Binari dnstt-client v (Go, bamsoftware dnstt) di-embed sebagai
+  libdnstt.so arm64 — tak perlu root, tak perlu app lain.
+- Resolver AUTO = DNS jaringan aktif (WiFi/data), fallback 8.8.8.8.
+- Port lokal tunnel: 127.0.0.1:7505.

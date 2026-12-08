@@ -20,7 +20,10 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         }
         val cfgFile = File(ctx.filesDir, "xray-config.json")
         cfgFile.writeText(buildConfig())
-        LogBus.post("Menjalankan Xray core (${entry.modeLabel}, ${entry.v2Net} → ${entry.serverIP}:${entry.connectPort})…")
+        LogBus.post(
+            "Menjalankan Xray core (${entry.modeLabel}, ${entry.v2Net} → ${entry.serverIP}:${entry.connectPort})…" +
+                if (entry.sdns) " [via SlowDNS tunnel :${DnsttEngine.PORT}, TLS off]" else ""
+        )
         val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath)
             .redirectErrorStream(true)
         val p = try {
@@ -69,16 +72,26 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     private fun buildConfig(): String {
         val sni = entry.sni.ifEmpty { entry.serverIP }
         val host = entry.v2Host.ifEmpty { entry.serverIP }
-        val path = entry.v2Path.ifEmpty { "/" }
         val fp = entry.v2Fp.ifEmpty { "chrome" }
+
+        // SlowDNS aktif: xray dihubungkan ke tunnel DNS lokal (dnstt-client).
+        // Fork dnstt-server autoscript KLMPK merouting stream per path HTTP,
+        // jadi transport di dalam tunnel WAJIB ws dan TANPA TLS (TLS off).
+        val sdnsOn = entry.sdns
+        val addr = if (sdnsOn) "127.0.0.1" else entry.serverIP
+        val port = if (sdnsOn) DnsttEngine.PORT else entry.connectPort
+        val net = if (sdnsOn) "ws" else entry.v2Net
+        val useTls = entry.v2TLS && !sdnsOn
+        val usePbk = entry.v2Pbk.isNotEmpty() && !sdnsOn
+        val path = entry.v2Path.ifEmpty { "/" }
 
         // security: reality > tls > none (reality ditandai adanya public key pbk)
         val securityPart = when {
-            entry.v2Pbk.isNotEmpty() ->
+            usePbk ->
                 """"security": "reality",
         "realitySettings": {"serverName": "$sni", "fingerprint": "$fp",
           "publicKey": "${entry.v2Pbk}", "shortId": "${entry.v2Sid}"}"""
-            entry.v2TLS -> {
+            useTls -> {
                 val alpn = if (entry.v2Alpn.isNotEmpty())
                     """, "alpn": [${entry.v2Alpn.split(",").joinToString(", ") { "\"${it.trim()}\"" }}]"""
                 else ""
@@ -91,7 +104,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         }
 
         // transport sesuai field net dari link import
-        val transportPart = when (entry.v2Net) {
+        val transportPart = when (net) {
             "grpc" -> """"network": "grpc",
         "grpcSettings": {"serviceName": "$path", "multiMode": false}"""
             "xhttp", "splithttp" -> """"network": "xhttp",
@@ -111,7 +124,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     {
       "tag": "proxy",
       "protocol": "vless",
-      "settings": {"vnext": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+      "settings": {"vnext": [{"address": "${addr}", "port": ${port},
         "users": [{"id": "${entry.user}", "encryption": "none"$flowPart, "email": "klmpk"}]}]},
       "streamSettings": $stream
     }
@@ -120,7 +133,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     {
       "tag": "proxy",
       "protocol": "trojan",
-      "settings": {"servers": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+      "settings": {"servers": [{"address": "${addr}", "port": ${port},
         "password": "${entry.user}"}]},
       "streamSettings": $stream
     }
@@ -129,7 +142,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     {
       "tag": "proxy",
       "protocol": "shadowsocks",
-      "settings": {"servers": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+      "settings": {"servers": [{"address": "${addr}", "port": ${port},
         "method": "${entry.ssMethod}", "password": "${entry.user}"}]},
       "streamSettings": $stream
     }
@@ -138,7 +151,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     {
       "tag": "proxy",
       "protocol": "vmess",
-      "settings": {"vnext": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+      "settings": {"vnext": [{"address": "${addr}", "port": ${port},
         "users": [{"id": "${entry.user}", "alterId": ${entry.v2Aid}, "security": "auto", "email": "klmpk"}]}]},
       "streamSettings": $stream
     }

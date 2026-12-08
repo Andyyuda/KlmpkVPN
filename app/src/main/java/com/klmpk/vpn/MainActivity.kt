@@ -60,6 +60,13 @@ class MainActivity : Activity() {
     private lateinit var boxSni: LinearLayout
     private lateinit var lblPass: TextView
     private lateinit var lblPath: TextView
+    private lateinit var dlgHostHeader: EditText
+    private lateinit var lblHostHeader: TextView
+    private lateinit var dlgSlowdns: CheckBox
+    private lateinit var boxSlowdns: LinearLayout
+    private lateinit var dlgNs: EditText
+    private lateinit var dlgPub: EditText
+    private lateinit var dlgRes: EditText
 
     private val handler = Handler(Looper.getMainLooper())
     private val uiTick = object : Runnable {
@@ -184,6 +191,13 @@ class MainActivity : Activity() {
         boxSni = view.findViewById(R.id.boxSni)
         lblPass = view.findViewById(R.id.lblPass)
         lblPath = view.findViewById(R.id.lblPath)
+        dlgHostHeader = view.findViewById(R.id.edCfgHostHeader)
+        lblHostHeader = view.findViewById(R.id.lblHostHeader)
+        dlgSlowdns = view.findViewById(R.id.cbCfgSlowdns)
+        boxSlowdns = view.findViewById(R.id.boxSlowdns)
+        dlgNs = view.findViewById(R.id.edCfgNsDomain)
+        dlgPub = view.findViewById(R.id.edCfgPubKey)
+        dlgRes = view.findViewById(R.id.edCfgResolver)
 
         dlgMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, MODES)
         dlgMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -196,6 +210,9 @@ class MainActivity : Activity() {
         dlgCustom.setOnCheckedChangeListener { _, checked ->
             boxCustom.visibility = if (checked) View.VISIBLE else View.GONE
         }
+        dlgSlowdns.setOnCheckedChangeListener { _, _ ->
+            toggleSections(PROTOS[dlgMode.selectedItemPosition.coerceAtLeast(0)])
+        }
 
         if (isEdit) {
             val c = configs[editIndex]
@@ -207,10 +224,15 @@ class MainActivity : Activity() {
             dlgPass.setText(c.pass)
             dlgSni.setText(c.sni)
             dlgPath.setText(c.v2Path)
+            dlgHostHeader.setText(c.hostHeader)
             dlgPayload.setText(c.payload)
             dlgProxyIP.setText(c.proxyIP)
             dlgProxyPort.setText(c.proxyPort)
             dlgCustom.isChecked = c.useCustom
+            dlgSlowdns.isChecked = c.slowDns
+            dlgNs.setText(c.nsDomain)
+            dlgPub.setText(c.pubKey)
+            dlgRes.setText(c.dnsResolver)
         } else {
             // jangan langsung diisi — semua kosong, user mengetik sendiri
             dlgMode.setSelection(0, false)
@@ -221,10 +243,15 @@ class MainActivity : Activity() {
             dlgPass.text.clear()
             dlgSni.text.clear()
             dlgPath.text.clear()
+            dlgHostHeader.text.clear()
             dlgPayload.text.clear()
             dlgProxyIP.text.clear()
             dlgProxyPort.text.clear()
             dlgCustom.isChecked = false
+            dlgSlowdns.isChecked = false
+            dlgNs.text.clear()
+            dlgPub.text.clear()
+            dlgRes.text.clear()
         }
         toggleSections(if (isEdit) configs[editIndex].proto else "ssh")
 
@@ -238,14 +265,20 @@ class MainActivity : Activity() {
 
     private fun toggleSections(proto: String) {
         val isSshFamily = proto == "ssh" || proto == "ssl"
+        val sdns = dlgSlowdns.isChecked
         boxSni.visibility = if (proto == "ssl" || proto == "vless") View.VISIBLE else View.GONE
         lblPass.visibility = if (isSshFamily) View.VISIBLE else View.GONE
         dlgPass.visibility = if (isSshFamily) View.VISIBLE else View.GONE
         lblPath.visibility = if (isSshFamily) View.GONE else View.VISIBLE
         dlgPath.visibility = if (isSshFamily) View.GONE else View.VISIBLE
-        dlgCustom.visibility = if (isSshFamily) View.VISIBLE else View.GONE
+        // Host header ala 1FTunnel: tampil untuk mode Xray (VMess/VLESS)
+        lblHostHeader.visibility = if (isSshFamily) View.GONE else View.VISIBLE
+        dlgHostHeader.visibility = if (isSshFamily) View.GONE else View.VISIBLE
+        // SlowDNS bisa untuk semua mode; SSH+SlowDNS tidak pakai payload/bug
+        dlgCustom.visibility = if (isSshFamily && !sdns) View.VISIBLE else View.GONE
         boxCustom.visibility =
-            if (isSshFamily && dlgCustom.isChecked) View.VISIBLE else View.GONE
+            if (isSshFamily && !sdns && dlgCustom.isChecked) View.VISIBLE else View.GONE
+        boxSlowdns.visibility = if (sdns) View.VISIBLE else View.GONE
     }
 
     private fun validateDialog(proto: String): String? {
@@ -260,6 +293,12 @@ class MainActivity : Activity() {
                 dlgPayload.text.toString().trim().isEmpty() &&
                 dlgProxyIP.text.toString().trim().isEmpty()
             ) return "Payload atau proxy minimal satu yang diisi"
+        }
+        if (dlgSlowdns.isChecked) {
+            if (dlgNs.text.toString().trim().isEmpty())
+                return "Nameserver SlowDNS wajib diisi (domain ns-*/nsx-* dari autoscript)"
+            if (dlgPub.text.toString().trim().isEmpty())
+                return "Public Key SlowDNS wajib diisi (64 hex dari autoscript)"
         }
         return null
     }
@@ -287,8 +326,13 @@ class MainActivity : Activity() {
             proxyIP = dlgProxyIP.text.toString().trim(),
             proxyPort = dlgProxyPort.text.toString().trim(),
             v2Path = dlgPath.text.toString().trim(),
+            hostHeader = dlgHostHeader.text.toString().trim(),
             net = "ws",
-            tls = proto == "vless"
+            tls = proto == "vless",
+            slowDns = dlgSlowdns.isChecked,
+            nsDomain = dlgNs.text.toString().trim(),
+            pubKey = dlgPub.text.toString().trim(),
+            dnsResolver = dlgRes.text.toString().trim()
         )
         if (isEdit) configs[editIndex] = c else configs.add(c)
         ConfigStore.save(this, configs)
@@ -377,7 +421,9 @@ class MainActivity : Activity() {
     }
 
     // vmess://base64(JSON) — JSON: ps(add nama), add(host), port, id(UUID),
-    // aid, net(ws/grpc/xhttp/tcp), path, host(header ws), tls, sni, alpn
+    // aid, net(ws/grpc/xhttp/tcp), path, host(header ws), tls, sni, alpn.
+    // Link slowdns dari autoscript KLMPK membawa field ekstra:
+    // "slowdns" (domain NS nsx-*) dan "slowdnskey" (public key dnstt).
     private fun parseVmess(b64Part: String): ConfigStore.UserConfig? {
         val json = b64(b64Part) ?: return null
         val o = org.json.JSONObject(json)
@@ -386,6 +432,7 @@ class MainActivity : Activity() {
         val uuid = o.optString("id")
         if (host.isEmpty() || port.isEmpty() || uuid.isEmpty()) return null
         val net = o.optString("net").ifEmpty { "ws" }.lowercase()
+        val sdnsNs = o.optString("slowdns")
         return ConfigStore.UserConfig(
             id = nextId(),
             name = o.optString("ps").ifEmpty { "vmess-$host" },
@@ -398,7 +445,10 @@ class MainActivity : Activity() {
             hostHeader = o.optString("host"),
             net = net,
             aid = o.opt("aid")?.toString() ?: "0",
-            tls = o.optString("tls").equals("tls", true)
+            tls = o.optString("tls").equals("tls", true),
+            slowDns = sdnsNs.isNotEmpty(),
+            nsDomain = sdnsNs,
+            pubKey = o.optString("slowdnskey")
         )
     }
 
@@ -432,6 +482,7 @@ class MainActivity : Activity() {
         }
         val security = (p["security"] ?: if (proto == "trojan") "tls" else "none").lowercase()
         val type = (p["type"] ?: "tcp").lowercase()
+        val sdnsNs = p["slowdns"] ?: ""
         return ConfigStore.UserConfig(
             id = nextId(),
             name = name.ifEmpty { "$proto-$host" },
@@ -448,7 +499,10 @@ class MainActivity : Activity() {
             pbk = p["pbk"] ?: "",
             sid = p["sid"] ?: "",
             fp = p["fp"] ?: "",
-            alpn = p["alpn"] ?: ""
+            alpn = p["alpn"] ?: "",
+            slowDns = sdnsNs.isNotEmpty(),
+            nsDomain = sdnsNs,
+            pubKey = p["slowdnskey"] ?: ""
         )
     }
 
