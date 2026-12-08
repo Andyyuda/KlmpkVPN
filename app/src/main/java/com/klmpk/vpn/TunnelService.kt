@@ -50,6 +50,12 @@ class TunnelService : VpnService() {
         private var pingSum = 0L
         private var pingCount = 0L
 
+        // Fast-connect: true setelah engine SSH/Xray benar-benar siap —
+        // dipakai UI agar status berubah dari "menyambungkan engine…"
+        // ke "AKTIF".
+        @Volatile
+        var engineReady = false
+
         fun resetSessionStats() {
             startedAt = 0L
             baseRx = -1L
@@ -59,6 +65,7 @@ class TunnelService : VpnService() {
             pingAvgMs = -1L
             pingSum = 0L
             pingCount = 0L
+            engineReady = false
         }
 
         private val stopRequested = AtomicBoolean(false)
@@ -217,7 +224,19 @@ class TunnelService : VpnService() {
                 }
             }
 
-            val engineReady = when (entry.proto) {
+            // ===== FAST CONNECT (ala 1FTunnel) =====
+            // Mode biasa (non-SlowDNS): antarmuka VPN + tun2socks naik DULU
+            // — engine SSH/Xray menyambung di belakangnya. UI "terhubung"
+            // dalam ~1 detik; app yang mencoba akses selama engine belum
+            // siap akan retry otomatis sampai tunnel siap (hev diberi
+            // connect-timeout supaya percobaan macet tidak menggantung).
+            if (!entry.sdns) {
+                LogBus.post("Fast connect: antarmuka VPN naik dulu, engine menyambung di belakang…")
+                if (!bringUpTun(entry)) return
+                updateNotif("Menyambungkan engine ${entry.modeLabel}…")
+            }
+
+            val ready = when (entry.proto) {
                 "vmess", "vless" -> {
                     val x = XrayEngine(applicationContext, entry, SOCKS_PORT)
                     xrayEngine = x
@@ -230,57 +249,23 @@ class TunnelService : VpnService() {
                     s.awaitReady(20000)
                 }
             }
-            if (!engineReady) {
+            if (!ready) {
+                // Bisa jadi ini karena user menekan STOP saat engine masih
+                // menyambung — jangan tulis log "gagal" yang menyesatkan.
+                if (stopRequested.get()) return
                 LogBus.post("Engine gagal — tunnel dihentikan.")
                 stopTunnel()
                 return
             }
+            engineReady = true
 
-            val b = Builder()
-            b.setSession("KLMPK VPN")
-            b.setMtu(8500)
-            b.addAddress("198.18.0.1", 32)
-            b.addDnsServer("1.1.1.1")
-            b.addRoute("0.0.0.0", 1)
-            b.addRoute("128.0.0.0", 1)
-            try {
-                b.addDisallowedApplication(packageName)
-            } catch (t: Throwable) {
-                LogBus.post("Peringatan: gagal exclude app sendiri (${t.message})")
+            // Mode SlowDNS: antarmuka VPN baru naik SETELAH engine siap
+            // (handshake dnstt + SSH bisa >10 detik — TUN naik duluan hanya
+            // membuat apps gagal mengakses lebih lama).
+            if (entry.sdns) {
+                if (!bringUpTun(entry)) return
             }
-            val vpn = b.establish()
-            if (vpn == null) {
-                LogBus.post("Izin VPN ditolak — tunnel dihentikan.")
-                stopTunnel()
-                return
-            }
-            val fd = vpn.detachFd()
-            tunFd.set(fd)
-            LogBus.post("TUN fd=$fd — menyalakan tun2socks (hev)…")
 
-            val cfgFile = File(filesDir, "hev.yaml")
-            // SlowDNS: MTU kecil (1400) — segment 8500 byte membuat tunnel
-            // DNS (bandwidth ~KB/s) macet total pada koneksi besar.
-            cfgFile.writeText(hevConfig(SOCKS_PORT, if (entry.sdns) 1400 else 8500))
-            val ok = hev.htproxy.TProxyService.TProxyStartService(cfgFile.absolutePath, fd)
-            if (!ok) {
-                LogBus.post("tun2socks gagal start.")
-                stopTunnel()
-                return
-            }
-            isRunning = true
-            startedAt = System.currentTimeMillis()
-            uid = android.os.Process.myUid()
-            baseRx = android.net.TrafficStats.getUidRxBytes(uid)
-            baseTx = android.net.TrafficStats.getUidTxBytes(uid)
-            if (baseRx < 0 || baseTx < 0) {
-                // Perangkat tidak mendukung counter per-UID — fallback total
-                // perangkat (tetap informatif).
-                baseRx = android.net.TrafficStats.getTotalRxBytes()
-                baseTx = android.net.TrafficStats.getTotalTxBytes()
-                uid = -1
-            }
-            autoPing = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("auto_ping", true)
             LogBus.post("KLMPK VPN AKTIF ✓ trafik lewat ${entry.serverIP} (${entry.modeLabel})")
             updateNotif("AKTIF — ${entry.modeLabel} → ${entry.serverIP}")
             startAutoPing(entry)
@@ -293,6 +278,70 @@ class TunnelService : VpnService() {
         } finally {
             cleanup()
         }
+    }
+
+    /**
+     * Naikkan antarmuka VPN (TUN) + tun2socks. Return false bila izin VPN
+     * ditolak / tun2socks gagal. Dipanggil SEBELUM engine siap pada mode
+     * fast-connect, atau SETELAH engine siap pada mode SlowDNS.
+     */
+    private fun bringUpTun(entry: ServerEntry): Boolean {
+        val b = Builder()
+        b.setSession("KLMPK VPN")
+        // MTU 1500 standar ala 1FTunnel — MTU 8500 membuat paket besar
+        // dibuang sebagian jaringan seluler/CGNAT → koneksi lelet/bengong.
+        val mtu = if (entry.sdns) 1400 else 1500
+        b.setMtu(mtu)
+        b.addAddress("10.8.0.2", 32)
+        if (entry.sdns) {
+            // SlowDNS: DNS tetap lewat relay engine (UDP 53 keluar direct,
+            // fix v64) — mapdns tidak dipakai di mode ini.
+            b.addDnsServer("1.1.1.1")
+        } else {
+            // mapdns ala 1FTunnel: DNS dijawab hev secara lokal (fake-IP,
+            // cache 4096) — tidak ada query DNS yang menyeberangi tunnel;
+            // nama domain dikirim ke server lewat SOCKS5 CONNECT.
+            b.addDnsServer("198.18.0.2")
+        }
+        b.addRoute("0.0.0.0", 1)
+        b.addRoute("128.0.0.0", 1)
+        try {
+            b.addDisallowedApplication(packageName)
+        } catch (t: Throwable) {
+            LogBus.post("Peringatan: gagal exclude app sendiri (${t.message})")
+        }
+        val vpn = b.establish()
+        if (vpn == null) {
+            LogBus.post("Izin VPN ditolak — tunnel dihentikan.")
+            stopTunnel()
+            return false
+        }
+        val fd = vpn.detachFd()
+        tunFd.set(fd)
+        LogBus.post("TUN fd=$fd (mtu $mtu) — menyalakan tun2socks (hev)…")
+
+        val cfgFile = File(filesDir, "hev.yaml")
+        cfgFile.writeText(hevConfig(SOCKS_PORT, mtu, mapDns = !entry.sdns))
+        val ok = hev.htproxy.TProxyService.TProxyStartService(cfgFile.absolutePath, fd)
+        if (!ok) {
+            LogBus.post("tun2socks gagal start.")
+            stopTunnel()
+            return false
+        }
+        isRunning = true
+        startedAt = System.currentTimeMillis()
+        uid = android.os.Process.myUid()
+        baseRx = android.net.TrafficStats.getUidRxBytes(uid)
+        baseTx = android.net.TrafficStats.getUidTxBytes(uid)
+        if (baseRx < 0 || baseTx < 0) {
+            // Perangkat tidak mendukung counter per-UID — fallback total
+            // perangkat (tetap informatif).
+            baseRx = android.net.TrafficStats.getTotalRxBytes()
+            baseTx = android.net.TrafficStats.getTotalTxBytes()
+            uid = -1
+        }
+        autoPing = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("auto_ping", true)
+        return true
     }
 
     /**
@@ -337,21 +386,41 @@ class TunnelService : VpnService() {
         -1
     }
 
-    private fun hevConfig(socksPort: Int, mtu: Int): String = """
-        tunnel:
-          name: tun0
-          mtu: $mtu
-          ipv4: 198.18.0.1
-          icmp: 'off'
-        socks5:
-          port: $socksPort
-          address: 127.0.0.1
-          udp: 'udp'
-          udp-address: '127.0.0.1'
-        misc:
-          log-file: stderr
-          log-level: warn
-    """.trimIndent()
+    /**
+     * Config tun2socks ala 1FTunnel: MTU 1500, buffer/session besar, dan
+     * connect-timeout agar koneksi macet tidak membuat app bengong. mapdns
+     * (fake-IP DNS lokal, cache 4096) hanya untuk mode non-SlowDNS.
+     */
+    private fun hevConfig(socksPort: Int, mtu: Int, mapDns: Boolean): String = buildString {
+        append("tunnel:\n")
+        append("  name: tun0\n")
+        append("  mtu: $mtu\n")
+        append("  ipv4: 10.8.0.2\n")
+        append("  icmp: 'off'\n")
+        append("socks5:\n")
+        append("  port: $socksPort\n")
+        append("  address: 127.0.0.1\n")
+        append("  udp: 'udp'\n")
+        append("  udp-address: '127.0.0.1'\n")
+        if (mapDns) {
+            append("mapdns:\n")
+            append("  address: 198.18.0.2\n")
+            append("  port: 53\n")
+            append("  network: 198.18.0.0\n")
+            append("  netmask: 255.255.0.0\n")
+            append("  cache-size: 4096\n")
+        }
+        append("misc:\n")
+        append("  task-stack-size: 86016\n")
+        append("  tcp-buffer-size: 65536\n")
+        append("  udp-recv-buffer-size: 524288\n")
+        append("  udp-copy-buffer-nums: 10\n")
+        append("  max-session-count: 256\n")
+        append("  connect-timeout: 10000\n")
+        append("  tcp-read-write-timeout: 300000\n")
+        append("  udp-read-write-timeout: 60000\n")
+        append("  log-level: warn\n")
+    }
 
     private fun stopTunnel() {
         isRunning = false

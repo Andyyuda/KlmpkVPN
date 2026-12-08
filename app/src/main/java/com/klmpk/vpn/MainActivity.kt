@@ -691,7 +691,9 @@ class MainActivity : Activity() {
     private fun refreshUi() {
         val c = configs.getOrNull(selectedIndex)
         val running = TunnelService.isRunning
+        val connecting = running && !TunnelService.engineReady
         val status = when {
+            connecting -> "TERHUBUNG — menyambungkan engine…"
             running && c != null ->
                 "AKTIF — ${ConfigStore.modeLabel(c)} (${c.host}:${c.port})"
             running -> "AKTIF"
@@ -699,7 +701,11 @@ class MainActivity : Activity() {
         }
         txtStatus.text = status
         // Titik status + tombol besar ikut kondisi tunnel.
-        if (running) {
+        if (connecting) {
+            dotStatus.background.setTint(0xFFE6B34C.toInt())
+            btnConnect.setBackgroundResource(R.drawable.bg_btn_red)
+            btnConnect.text = "DISCONNECT"
+        } else if (running) {
             dotStatus.background.setTint(0xFF38C172.toInt())
             btnConnect.setBackgroundResource(R.drawable.bg_btn_red)
             btnConnect.text = "DISCONNECT"

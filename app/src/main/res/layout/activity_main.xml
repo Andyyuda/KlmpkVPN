@@ -41,7 +41,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — UI Plus (auto ping • statistik)"
+        android:text="Owner: Andyyuda — UI Plus • Fast Connect"
         android:textSize="12sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"/>

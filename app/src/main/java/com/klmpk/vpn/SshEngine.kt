@@ -47,6 +47,12 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
     private var udpSocket: DatagramSocket? = null
     private var udpReplyPort = 0
 
+    // Cache jawaban DNS (query → jawaban, TTL 120s) — query berulang
+    // dijawab lokal tanpa membuka channel SSH baru.
+    private val dnsCache =
+        java.util.concurrent.ConcurrentHashMap<List<Byte>, Pair<Long, ByteArray>>()
+    private val dnsCacheTtlMs = 120_000L
+
     fun start() {
         running.set(true)
         Thread({
@@ -219,7 +225,10 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         ch.setOutputStream(remoteOut)
 
         try {
-            ch.connect(15000)
+            // Timeout buka channel ala 1FTunnel (2s di sana) — lama 15s
+            // membuat browsing pertama terasa "lelet". 4s masih aman untuk
+            // SSH di jaringan seluler; SlowDNS diberi lebih longgar.
+            ch.connect(if (entry.sdns) 12000 else 4000)
         } catch (t: Throwable) {
             LogBus.post("Gagal buka channel ke ${target.host}:${target.port} — ${t.message}")
             reply(output, ok = false)
@@ -309,11 +318,23 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
             off += 2
             if (frag != 0 || dport != 53) continue // selain DNS dibuang → paksa fallback TCP
             val payload = data.copyOfRange(off, data.size)
-            val resp = try {
-                if (entry.sdns) dnsDirect(payload) else dnsOverTcp(session, host, payload)
-            } catch (t: Throwable) {
-                LogBus.post("DNS relay: ${t.message ?: t.javaClass.simpleName}")
-                ByteArray(0)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val hit = dnsCache[payload.toList()]
+            val resp = when {
+                hit != null && now - hit.first < dnsCacheTtlMs -> hit.second
+                else -> {
+                    val r = try {
+                        if (entry.sdns) dnsDirect(payload) else dnsOverTcp(session, host, payload)
+                    } catch (t: Throwable) {
+                        LogBus.post("DNS relay: ${t.message ?: t.javaClass.simpleName}")
+                        ByteArray(0)
+                    }
+                    if (r.isNotEmpty()) {
+                        dnsCache[payload.toList()] = Pair(now, r)
+                        if (dnsCache.size > 256) dnsCache.clear()
+                    }
+                    r
+                }
             }
             if (resp.isNotEmpty()) {
                 val hdr = data.copyOfRange(0, off)
@@ -356,7 +377,7 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         val ri = PipedInputStream(ro, 65536)
         ch.setInputStream(pi)
         ch.setOutputStream(ro)
-        ch.connect(8000)
+        ch.connect(5000)
         val len = query.size
         po.write(byteArrayOf(((len shr 8) and 0xFF).toByte(), (len and 0xFF).toByte()))
         po.write(query)
