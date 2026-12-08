@@ -41,7 +41,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
         // Batas waktu tiap tahap per kandidat resolver.
         private const val BIND_WAIT_MS = 3000L
-        private const val PROBE_BUDGET_MS = 6000L
+        // Banner/respons pertama lewat tunnel DNS butuh ~4s di sandbox (setup
+        // sesi noise + stream pertama). Beri longgar 10s — di carrier yang
+        // lebih lambat angka ini bisa naik 2x.
+        private const val PROBE_BUDGET_MS = 10000L
     }
 
     private var process: Process? = null
