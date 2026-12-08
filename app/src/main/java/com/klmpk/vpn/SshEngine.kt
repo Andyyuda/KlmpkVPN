@@ -522,13 +522,23 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         val head = String(buf, 0, n, Charsets.ISO_8859_1)
         if (fullHead) {
             val status = head.lineSequence().firstOrNull() ?: ""
-            LogBus.post("Respons: ${status.take(90)}")
-            if (!Regex("HTTP/1\\.[01] 2\\d\\d").containsMatchIn(status))
-                throw IOException("Proxy/bug menolak: $status")
-        } else if (!allowPassthrough) {
-            throw IOException("Proxy/bug tidak merespons HTTP head (mode SSL butuh respons 200)")
-        } else if (n > 0) {
-            pin.unread(buf, 0, n)
+            LogBus.post("Respons bug/proxy: ${status.take(90)}")
+            if (!Regex("HTTP/1\\.[01] 2\\d\\d").containsMatchIn(status)) {
+                // Jangan langsung batal: banyak bug/CDN membalas 4xx tapi
+                // tetap meneruskan byte berikutnya. Lanjut handshake — kalau
+                // bug benar-benar menutup koneksi, TLS/SSH gagal beberapa
+                // detik kemudian dengan pesan yang jelas.
+                if (entry.isSSL) {
+                    LogBus.post("Bukan 2xx — lanjut TLS tetap (400 = bug/CDN biasanya tidak meneruskan; untuk SSH SSL pakai mode SSH SSL/SNI + field SNI bug)")
+                } else {
+                    LogBus.post("Bukan 2xx — lanjut handshake SSH tetap…")
+                }
+            }
+        } else {
+            if (n > 0) pin.unread(buf, 0, n)
+            if (!allowPassthrough) {
+                LogBus.post("Bug tidak membalas HTTP head — lanjut handshake TLS langsung…")
+            }
         }
         rawPin = pin
     }

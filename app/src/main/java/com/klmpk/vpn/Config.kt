@@ -41,10 +41,21 @@ class ServerEntry(raw: JSONObject) {
 
     val modeLabel: String
         get() = when (proto) {
-            "vmess" -> "V2Ray VMess"
-            "vless" -> "V2Ray VLESS"
-            "trojan" -> "Trojan"
-            "ss" -> "Shadowsocks"
+            "vmess", "vless", "trojan", "ss" -> {
+                val netName = ConfigStore.netDisplay(v2Net)
+                val tlsName = when {
+                    v2Pbk.isNotEmpty() -> " Reality"
+                    v2TLS -> " SSL"
+                    else -> ""
+                }
+                val protoName = when (proto) {
+                    "vmess" -> "VMess"
+                    "vless" -> "VLESS"
+                    "trojan" -> "Trojan"
+                    else -> "Shadowsocks"
+                }
+                "$protoName $netName$tlsName"
+            }
             else -> if (isSSL) "SSH SSL" else "SSH"
         }
 

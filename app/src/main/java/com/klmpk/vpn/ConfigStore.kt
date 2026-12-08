@@ -131,14 +131,29 @@ object ConfigStore {
 
     fun modeLabel(c: UserConfig): String {
         val sd = if (c.slowDns) " +SlowDNS" else ""
+        val netName = netDisplay(c.net)
+        val tlsName = when {
+            c.pbk.isNotEmpty() -> " Reality"
+            c.tls -> " SSL"
+            else -> ""
+        }
         return when (c.proto) {
-            "vmess" -> (if (c.net == "grpc") "VMess gRPC" else if (c.net == "xhttp") "VMess XHTTP" else if (c.tls) "VMess WS-TLS" else "VMess WS") + sd
-            "vless" -> (if (c.net == "grpc") "VLESS gRPC" else if (c.pbk.isNotEmpty()) "VLESS Reality" else if (c.tls) "VLESS WS-TLS" else "VLESS WS") + sd
-            "trojan" -> "Trojan$sd"
+            "vmess" -> "VMess $netName$tlsName$sd"
+            "vless" -> "VLESS $netName$tlsName$sd"
+            "trojan" -> "Trojan $netName$tlsName$sd"
             "ss" -> "Shadowsocks$sd"
             "ssl" -> "SSH SSL/SNI$sd"
             else -> "SSH$sd"
         }
+    }
+
+    fun netDisplay(net: String): String = when (net.lowercase()) {
+        "grpc" -> "gRPC"
+        "xhttp", "splithttp" -> "XHTTP"
+        "httpupgrade" -> "HTTPUpgrade"
+        "h2", "http" -> "H2"
+        "tcp" -> "TCP"
+        else -> "WS"
     }
 
     /** Petakan config user ke ServerEntry format IDLVPN agar engine tak perlu diubah. */

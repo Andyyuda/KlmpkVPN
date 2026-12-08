@@ -20,9 +20,10 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         }
         val cfgFile = File(ctx.filesDir, "xray-config.json")
         cfgFile.writeText(buildConfig())
+        val target = "${entry.serverIP}:${entry.connectPort}"
         LogBus.post(
-            "Menjalankan Xray core (${entry.modeLabel}, ${entry.v2Net} → ${entry.serverIP}:${entry.connectPort})…" +
-                if (entry.sdns) " [via SlowDNS tunnel :${DnsttEngine.PORT}, TLS off]" else ""
+            "Menghubungkan ${entry.modeLabel} → $target" +
+                if (entry.sdns) " [via SlowDNS tunnel :${DnsttEngine.PORT}]" else "…"
         )
         val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath)
             .redirectErrorStream(true)
@@ -36,7 +37,16 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         Thread {
             try {
                 p.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line -> if (line.isNotBlank()) LogBus.post("xray: $line") }
+                    lines.forEach { line ->
+                        if (line.isBlank()) return@forEach
+                        // Saring log core (ala NS Tunnel Pro): info socks/
+                        // transport membuat log ramai dan menutupi pesan
+                        // "Menghubungkan/Terhubung". Hanya error yang lolos.
+                        val low = line.lowercase()
+                        if (low.contains("error") || low.contains("failed") ||
+                            low.contains("rejected") || low.contains("fatal")
+                        ) LogBus.post("xray: $line")
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -44,12 +54,12 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         for (i in 1..24) {
             if (isPortOpen("127.0.0.1", socksPort)) {
                 ready = true
-                LogBus.post("Xray core siap (SOCKS 127.0.0.1:$socksPort)")
+                LogBus.post("Terhubung ✓ ${entry.modeLabel} → $target")
                 return true
             }
             Thread.sleep(250)
         }
-        LogBus.post("Xray tidak siap dalam 6 detik")
+        LogBus.post("Tidak terhubung dalam 6 detik — cek mode/host/port/UUID/password")
         return false
     }
 
@@ -109,6 +119,8 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         "grpcSettings": {"serviceName": "$path", "multiMode": false}"""
             "xhttp", "splithttp" -> """"network": "xhttp",
         "xhttpSettings": {"path": "$path", "host": "$host", "mode": "auto"}"""
+            "httpupgrade" -> """"network": "httpupgrade",
+        "httpupgradeSettings": {"path": "$path", "host": "$host"}"""
             "h2", "http" -> """"network": "h2",
         "h2Settings": {"path": "$path", "host": ["$host"]}"""
             "tcp" -> """"network": "tcp",

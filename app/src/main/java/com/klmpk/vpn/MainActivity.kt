@@ -24,8 +24,35 @@ class MainActivity : Activity() {
 
     private val reqVpn = 42
     private val reqBatt = 43
-    private val MODES = listOf("SSH", "SSH SSL / SNI", "VMess WS", "VLESS WS-TLS")
-    private val PROTOS = listOf("ssh", "ssl", "vmess", "vless")
+    // Mode lengkap ala NS Tunnel Pro: protokol × transport × SSL.
+    // Path = path ws/xhttp/httpupgrade atau serviceName grpc;
+    // Host header = host fronting ws/xhttp.
+    private class ModeSpec(val label: String, val proto: String, val net: String, val tls: Boolean)
+
+    private val MODE_SPECS = listOf(
+        ModeSpec("SSH", "ssh", "tcp", false),
+        ModeSpec("SSH SSL / SNI", "ssl", "tcp", false),
+        ModeSpec("VMess WS", "vmess", "ws", false),
+        ModeSpec("VMess WS SSL", "vmess", "ws", true),
+        ModeSpec("VMess gRPC", "vmess", "grpc", false),
+        ModeSpec("VMess gRPC SSL", "vmess", "grpc", true),
+        ModeSpec("VMess HTTPUpgrade", "vmess", "httpupgrade", false),
+        ModeSpec("VMess HTTPUpgrade SSL", "vmess", "httpupgrade", true),
+        ModeSpec("VMess XHTTP", "vmess", "xhttp", false),
+        ModeSpec("VMess XHTTP SSL", "vmess", "xhttp", true),
+        ModeSpec("VLESS WS", "vless", "ws", false),
+        ModeSpec("VLESS WS SSL", "vless", "ws", true),
+        ModeSpec("VLESS gRPC", "vless", "grpc", false),
+        ModeSpec("VLESS gRPC SSL", "vless", "grpc", true),
+        ModeSpec("VLESS HTTPUpgrade", "vless", "httpupgrade", false),
+        ModeSpec("VLESS HTTPUpgrade SSL", "vless", "httpupgrade", true),
+        ModeSpec("VLESS XHTTP", "vless", "xhttp", false),
+        ModeSpec("VLESS XHTTP SSL", "vless", "xhttp", true),
+        ModeSpec("VLESS TCP", "vless", "tcp", false),
+        ModeSpec("Trojan WS SSL", "trojan", "ws", true),
+        ModeSpec("Trojan gRPC SSL", "trojan", "grpc", true),
+        ModeSpec("Trojan TCP SSL", "trojan", "tcp", true)
+    )
 
     private var configs: MutableList<ConfigStore.UserConfig> = mutableListOf()
     private var selectedIndex = 0
@@ -236,10 +263,10 @@ class MainActivity : Activity() {
         dlgPub = view.findViewById(R.id.edCfgPubKey)
         dlgRes = view.findViewById(R.id.edCfgResolver)
 
-        dlgMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, MODES)
+        dlgMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, MODE_SPECS.map { it.label })
         dlgMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                toggleSections(PROTOS[pos])
+                toggleSections(MODE_SPECS[pos])
             }
 
             override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -248,12 +275,15 @@ class MainActivity : Activity() {
             boxCustom.visibility = if (checked) View.VISIBLE else View.GONE
         }
         dlgSlowdns.setOnCheckedChangeListener { _, _ ->
-            toggleSections(PROTOS[dlgMode.selectedItemPosition.coerceAtLeast(0)])
+            toggleSections(MODE_SPECS[dlgMode.selectedItemPosition.coerceAtLeast(0)])
         }
 
         if (isEdit) {
             val c = configs[editIndex]
-            dlgMode.setSelection(PROTOS.indexOf(c.proto).coerceAtLeast(0), false)
+            val specIdx = MODE_SPECS.indexOfFirst {
+                it.proto == c.proto && it.net == c.net && it.tls == c.tls
+            }
+            dlgMode.setSelection(specIdx.coerceAtLeast(0), false)
             dlgName.setText(c.name)
             dlgHost.setText(c.host)
             dlgPort.setText(c.port)
@@ -290,7 +320,7 @@ class MainActivity : Activity() {
             dlgPub.text.clear()
             dlgRes.text.clear()
         }
-        toggleSections(if (isEdit) configs[editIndex].proto else "ssh")
+        toggleSections(if (isEdit) MODE_SPECS[dlgMode.selectedItemPosition.coerceAtLeast(0)] else MODE_SPECS[0])
 
         AlertDialog.Builder(this)
             .setTitle(if (isEdit) "Edit Config" else "Buat Config")
@@ -300,15 +330,20 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun toggleSections(proto: String) {
+    private fun toggleSections(spec: ModeSpec) {
+        val proto = spec.proto
         val isSshFamily = proto == "ssh" || proto == "ssl"
         val sdns = dlgSlowdns.isChecked
-        boxSni.visibility = if (proto == "ssl" || proto == "vless") View.VISIBLE else View.GONE
+        // SNI dipakai SSH SSL, semua mode TLS (ws/gRPC/XHTTP/HTTPUpgrade SSL),
+        // VLESS Reality, dan Trojan (semua transportnya TLS).
+        boxSni.visibility =
+            if (proto == "ssl" || spec.tls || proto == "vless" || proto == "trojan") View.VISIBLE
+            else View.GONE
         lblPass.visibility = if (isSshFamily) View.VISIBLE else View.GONE
         dlgPass.visibility = if (isSshFamily) View.VISIBLE else View.GONE
         lblPath.visibility = if (isSshFamily) View.GONE else View.VISIBLE
         dlgPath.visibility = if (isSshFamily) View.GONE else View.VISIBLE
-        // Host header ala 1FTunnel: tampil untuk mode Xray (VMess/VLESS)
+        // Host header ala 1FTunnel: tampil untuk mode Xray (VMess/VLESS/Trojan)
         lblHostHeader.visibility = if (isSshFamily) View.GONE else View.VISIBLE
         dlgHostHeader.visibility = if (isSshFamily) View.GONE else View.VISIBLE
         // SlowDNS bisa untuk semua mode; SSH+SlowDNS tidak pakai payload/bug
@@ -341,7 +376,8 @@ class MainActivity : Activity() {
     }
 
     private fun saveFromDialog(editIndex: Int) {
-        val proto = PROTOS[dlgMode.selectedItemPosition.coerceAtLeast(0)]
+        val spec = MODE_SPECS[dlgMode.selectedItemPosition.coerceAtLeast(0)]
+        val proto = spec.proto
         val err = validateDialog(proto)
         if (err != null) {
             Toast.makeText(this, err, Toast.LENGTH_LONG).show()
@@ -364,8 +400,8 @@ class MainActivity : Activity() {
             proxyPort = dlgProxyPort.text.toString().trim(),
             v2Path = dlgPath.text.toString().trim(),
             hostHeader = dlgHostHeader.text.toString().trim(),
-            net = "ws",
-            tls = proto == "vless",
+            net = spec.net,
+            tls = spec.tls,
             slowDns = dlgSlowdns.isChecked,
             nsDomain = dlgNs.text.toString().trim(),
             pubKey = dlgPub.text.toString().trim(),
