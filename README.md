@@ -1,0 +1,80 @@
+# KLMPK VPN
+
+Aplikasi VPN Android untuk jaringan KLMPK — Owner: **Andyyuda**.
+
+Gabungan gaya **1FTunnel** (config manual, payload/bug injek) dan **IDLVPN**
+(mesin SSH + V2Ray/Xray + tun2socks), dibuat untuk kebutuhan internal komunitas.
+
+## Fitur
+
+- **Tunnel lengkap**: SSH (payload injek + proxy/bug), SSH SSL/SNI (TLS over
+  payload), VMess, VLESS, Trojan, Shadowsocks — semua trafik Android
+  dirouting lewat tun2socks [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel).
+- **Config manual ala 1FTunnel** (v61): semua field kosong saat baru — host,
+  port, user/UUID, password, SNI, payload, proxy IP:port diisi sendiri.
+  Placeholder payload didukung: `[host] [port] [user] [pass] [proxy]
+  [proxy_port] [crlf] [lf] [cr]`.
+- **Import link** (v62): tempel link `vmess://` (base64 JSON — WS/gRPC/XHTTP/TCP,
+  TLS atau no-TLS), `vless://` (WS/gRPC/Reality), `trojan://`, `ss://`,
+  `ssh://user:pass@host:port` — satu per baris, langsung jadi config.
+- **Fix STOP VPN** (v62): fd TUN yang di-detach ke tun2socks kini ditutup saat
+  STOP — interface VPN benar-benar putus, ikon kunci hilang dari status bar.
+- **Tahan hidup**: wake lock + whitelist battery optimization + restart STICKY
+  (tunnel nyala lagi walau proses dibunuh sistem/OEM).
+- Banyak config tersimpan, pindah-pindah lewat dropdown. Editor, hapus,
+  semuanya di app.
+
+## Cara pakai
+
+Lihat [docs/CARA-PAKAI.txt](docs/CARA-PAKAI.txt) — instalasi, buat config
+manual, import link akun provider (contoh akun vmess WS-TLS/WS/gRPC/XHTTP),
+dan catatan versi.
+
+## Build
+
+### Otomatis (GitHub Actions)
+
+Setiap push ke `main` (atau klik *Run workflow*) memicu workflow
+[Build APK](.github/workflows/build.yml): Gradle 8.7 + JDK 17 →
+`assembleRelease` (signed dengan `app/klmpk-keystore.jks`) → APK terbit
+sebagai **artifact** `KLMPKVPN-APK`. Tag `v*` juga dibuatkan **Release**.
+
+### Lokal
+
+```bash
+./gradlew --no-daemon assembleRelease
+# hasil: app/build/outputs/apk/release/app-release.apk
+```
+
+Butuh JDK 17; Android SDK 34 diambil otomatis oleh AGP. Natives (`libxray.so`,
+`libhev-socks5-tunnel.so`) di-ship prebuilt di `app/src/main/jniLibs/arm64-v8a/`
+(tak perlu NDK).
+
+## Struktur
+
+```
+app/src/main/java/com/klmpk/vpn/
+  MainActivity.kt   UI: config manual, import link, start/stop, log
+  TunnelService.kt  VpnService + tun2socks + teardown fd TUN
+  SshEngine.kt      SOCKS5 server + SSH (jsch fork mwiede) + payload injek
+  XrayEngine.kt     Core Xray: vmess/vless/trojan/ss, ws/grpc/xhttp/tcp, reality
+  ConfigStore.kt    Penyimpanan config user (JSON di filesDir)
+  Config.kt         Model ServerEntry
+  LogBus.kt         Bus log realtime ke layar
+scripts/build.sh    Helper build lokal
+```
+
+## Catatan keamanan
+
+Repo ini (secara default) dibuat **private** karena berisi keystore tanda
+tangan APK (`app/klmpk-keystore.jks` + password di `app/build.gradle`) —
+siapa pun yang punya akses repo bisa menandatangani APK sebagai KLMPK VPN.
+Kalau mau dibuat publik, pindahkan dulu keystore ke GitHub Secrets dan hapus
+dari riwayat git.
+
+## Kredit
+
+- [Xray-core](https://github.com/XTLS/Xray-core) — mesin V2Ray/Xray
+- [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) — tun2socks
+- [jsch fork mwiede](https://github.com/mwiede/jsch) + BouncyCastle — SSH
+- 1FTunnel & IDLVPN — inspirasi alur config & tunnel

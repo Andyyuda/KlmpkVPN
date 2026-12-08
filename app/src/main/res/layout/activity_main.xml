@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <TextView
+        android:id="@+id/txtTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="KLMPK VPN"
+        android:textSize="28sp"
+        android:textStyle="bold"
+        android:textColor="#38C172"/>
+
+    <TextView
+        android:id="@+id/txtSub"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Owner: Andyyuda — v62 (config manual + import link)"
+        android:textSize="13sp"
+        android:textColor="#8A93A5"
+        android:paddingTop="2dp"
+        android:paddingBottom="6dp"/>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="PILIH CONFIG"
+        android:textSize="12sp"
+        android:textColor="#8A93A5"
+        android:paddingTop="8dp"/>
+
+    <Spinner
+        android:id="@+id/spServer"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:background="#1A2029"
+        android:padding="8dp"
+        android:layout_marginTop="6dp"/>
+
+    <Button
+        android:id="@+id/btnAdd"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="10dp"
+        android:backgroundTint="#2D9CDB"
+        android:text="BUAT CONFIG"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp"/>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginTop="8dp">
+
+        <Button
+            android:id="@+id/btnEdit"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:backgroundTint="#4A5568"
+            android:text="EDIT"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"/>
+
+        <Button
+            android:id="@+id/btnImport"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="#805AD5"
+            android:text="IMPORT"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"/>
+
+        <Button
+            android:id="@+id/btnDelete"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="#B7791F"
+            android:text="HAPUS"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"/>
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/btnStart"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="14dp"
+        android:backgroundTint="#38C172"
+        android:text="START"
+        android:textStyle="bold"
+        android:textColor="#0E1116"
+        android:textSize="16sp"/>
+
+    <Button
+        android:id="@+id/btnStop"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="10dp"
+        android:backgroundTint="#E23D3D"
+        android:text="STOP"
+        android:textStyle="bold"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp"/>
+
+    <TextView
+        android:id="@+id/txtStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Status: DISCONNECTED"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:paddingTop="14dp"
+        android:textColor="#E6B34C"/>
+
+    <ScrollView
+        android:id="@+id/scLog"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#12161D"
+        android:layout_marginTop="10dp">
+
+        <TextView
+            android:id="@+id/txtLog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:textSize="11sp"
+            android:textColor="#7BC96F"
+            android:padding="8dp"
+            android:text="KLMPK VPN siap.\n"/>
+    </ScrollView>
+</LinearLayout>

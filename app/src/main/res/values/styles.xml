@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="KlmpkTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorBackground">#0E1116</item>
+        <item name="android:windowBackground">#0E1116</item>
+        <item name="android:statusBarColor">#0E1116</item>
+        <item name="android:navigationBarColor">#0E1116</item>
+        <item name="android:textColorPrimary">#E6E9EF</item>
+        <item name="android:textColorSecondary">#8A93A5</item>
+        <item name="android:colorAccent">#38C172</item>
+    </style>
+</resources>

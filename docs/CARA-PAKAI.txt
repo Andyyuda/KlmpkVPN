@@ -1,0 +1,180 @@
+==========================================================
+  KLMPK VPN - PANDUAN PENGGUNAAN (CARA PAKAI)
+  Owner: Andyyuda  |  Versi app: 62  |  Server: VPS pribadi
+==========================================================
+
+1) ISI PAKET
+----------------------------------------------------------
+- KLMPKVPN-v62.apk      : aplikasi Android — config manual + IMPORT
+                          link vmess/vless/trojan/ss/ssh + FIX tombol
+                          STOP (VPN benar-benar terputus sekarang)
+- Analisis-Struktur-    : dokumen bedah APK 1FTunnel + perubahan v60
+  1FTunnel.docx/.pdf
+- klmpkvpn-config.json  : referensi akun server (TIDAK lagi ter-embed;
+                          config dibuat manual lewat app)
+- klmpk-links.txt       : akun + link berbagi (vmess:// vless://)
+- setup-klmpk-vps.sh    : script setup otomatis VPS (kalau pindah VPS)
+- klmpk-keystore.jks    : kunci tanda-tangan APK (WAJIB DISIMPAN kalau
+                          mau bikin update APK di kemudian hari)
+- KLMPKVPN-v61.apk      : versi lama (cadangan)
+
+2) INSTALASI APK
+----------------------------------------------------------
+1. Kirim KLMPKVPN-v62.apk ke HP anggota (WhatsApp/Telegram/Drive).
+2. Install (izinkan "Install aplikasi dari sumber tidak dikenal").
+   Bisa langsung pasang di atas v59/v60/v61 (tanda tangan sama).
+3. Buka KLMPK VPN. Butuh Android 7.0+ dan CPU 64-bit (semua HP
+   buatan 2017 ke atas sudah 64-bit).
+
+3) CARA PAKAI — BUAT CONFIG DULU (semua field kosong, diisi sendiri)
+----------------------------------------------------------
+1. Buka app → tekan tombol biru "BUAT CONFIG".
+2. Isi form (ala 1FTunnel):
+   - Nama config     : bebas, misal "SG-1"
+   - Metode koneksi  : SSH / SSH SSL-SNI / VMess WS / VLESS WS-TLS
+   - Host SSH        : IP/domain server, misal 178.128.94.95
+   - Port            : 22 (SSH) / 443 (SSL) / 80 (VMess) / 8443 (VLESS)
+   - Username / UUID : klmpk01 (SSH) atau UUID V2Ray
+   - Password        : password SSH (VMess/VLESS tidak perlu)
+   - SNI / host TLS  : hanya untuk mode SSL-SNI & VLESS (opsional)
+   - Centang "Gunakan payload dan proxy kustom" kalau mau injek:
+     isi Payload (misal: GET / HTTP/1.1[crlf]Host: bug.com[crlf][crlf])
+     dan/atau Proxy/bug IP + port. Kosongkan = koneksi langsung.
+3. Tekan SIMPAN → config masuk dropdown di halaman utama.
+4. Pilih config → tekan START. Dialog baterai (izinkan sekali) lalu
+   dialog izin VPN (OK/Izinkan).
+5. Tunggu log "KLMPK VPN AKTIF". Notifikasi berlogo KLMPK + ikon
+   kunci muncul di status bar.
+6. App boleh ditutup/di-swipe — tunnel TETAP JALAN (perilaku
+   1FTunnel). Memutus: tombol STOP di app atau di notifikasi.
+7. Config tersimpan permanen di HP (bisa EDIT/HAPUS kapan saja).
+
+3a) BARU DI V61 — CONFIG MANUAL TANPA ISI OTOMATIS
+----------------------------------------------------------
+- App dibuka: TIDAK ada server ter-embed. Dropdown kosong,
+  semua field config kosong — persis dialog "Buat Config SSH"
+  di 1FTunnel.
+- Bisa simpan banyak config (SSH, SSL/SNI, VMess, VLESS) dan
+  pindah-pindah dari dropdown.
+- Mode SSH kini mendukung payload injek + proxy/bug sungguhan:
+  TCP ke bug/proxy → kirim payload → balasan 2xx → SSH jalan di
+  dalam socket itu. Placeholder payload didukung: [host] [port]
+  [user] [pass] [proxy] [proxy_port] [crlf] [lf] [cr].
+- Mode SSH SSL/SNI: TLS dibungkus di atas socket payload/proxy,
+  SNI diisi lewat field "SNI / host TLS".
+- Tetap konek saat app ditutup (fitur v60) tidak berubah.
+
+3b) CARA LAMA? KALAU MAU PAKAI CONFIG BAWAAN
+----------------------------------------------------------
+Versi lama KLMPKVPN-v60.apk masih memuat 4 server SG otomatis.
+Data akun lengkap tetap ada di klmpkvpn-config.json dan
+klmpk-links.txt untuk diisi manual di v61/v62.
+
+3c) BARU DI V62 — FIX STOP + IMPORT LINK AKUN
+----------------------------------------------------------
+FIX BUG STOP:
+- Sebelumnya tekan STOP mematikan tunnel tapi antarmuka VPN (ikon
+  kunci di status bar) masih hidup — sebab fd TUN yang dilepas ke
+  tun2socks tidak pernah ditutup. Sekarang fd ditutup saat STOP,
+  ikon kunci hilang, trafik kembali normal. Berlaku juga untuk
+  tunnel yang mati sendiri (engine putus).
+
+IMPORT LINK AKUN (tombol ungu "IMPORT"):
+- Tempel link dari provider/seller, satu per baris, tekan Import.
+  Format yang didukung:
+    vmess://  (base64 JSON: WS / gRPC / XHTTP / TCP, TLS atau tidak)
+    vless://  (WS / gRPC / Reality, TLS)
+    trojan:// (TLS, WS / gRPC / TCP)
+    ss://     (Shadowsocks)
+    ssh://    (ssh://user:pass@host:port)
+- Nama config diambil dari link (atau otomatis kalau kosong).
+- Contoh: akun provider "huhu" — tempel 4 link vmess sekaligus,
+  langsung jadi 4 config: WS-TLS 443, WS 80, gRPC 443, XHTTP 443
+  (domain zlkfyr.klmpk.biz.id, path /vmess).
+- Reality (pbk/sid) dan alpn ikut dibawa kalau ada di link.
+- Catatan: TLS pakai allowInsecure — cocok untuk bug/provider yang
+  sertifikatnya self-signed.
+
+3d) LAYOUT HALAMAN UTAMA v62
+----------------------------------------------------------
+  BUAT CONFIG  (biru, full width)
+  [EDIT] [IMPORT] [HAPUS]
+  START / STOP
+  Status + log koneksi
+
+4) MODE YANG TERSEDIA (sudah terpasang di server)
+----------------------------------------------------------
+Server IP : 178.128.94.95 (DigitalOcean, region Singapore)
+
+| Mode              | Port | Keterangan                        |
+|-------------------|------|-----------------------------------|
+| SG-SSH-DIRECT-22  | 22   | SSH langsung, paling stabil       |
+| SG-SSH-SSL-443    | 443  | SSH dibungkus TLS (stunnel),      |
+|                   |      | dipakai kalau operator blok 22    |
+| SG-VMESS-WS-80    | 80   | V2Ray VMess WebSocket             |
+| SG-VLESS-WS-TLS-8443 | 8443 | V2Ray VLESS WebSocket + TLS   |
+
+Akun SSH (format app: Host:Port@Username:Password):
+  klmpk01 / DDYIQ85ko0HURN
+  klmpk02 / 5TPoDCCqVKPxlV
+  klmpk03 / RD6FE7GjWN83VF
+(akun klmpk01 yang ter-embed di config APK)
+
+UUID V2Ray:
+  VMess : f9263c49-f6ef-4c8d-86ff-f377d10f467d (path /klmpkvmess, port 80)
+  VLESS : c7f0f73e-3535-4a87-a839-0b255132dde0 (path /klmpkvless, TLS 8443)
+
+Link berbagi lengkap ada di klmpk-links.txt (bisa diimpor ke
+v2rayNG/My Norton dan client V2Ray lain untuk di luar app ini).
+
+5) KEAMANAN — PENTING, LAKUKAN SEKARANG
+----------------------------------------------------------
+a. GANTI password root VPS Anda! Password root pernah tampil di
+   chat. Login ke VPS (console provider atau SSH) lalu:
+       passwd
+b. Kalau mau ganti password akun tunnel:
+       echo 'klmpk01:PASSWORDBARU' | chpasswd
+   Lalu update ServerPass di klmpkvpn-config.json dan build ulang
+   APK (bagian 8) supaya anggota dapat akun baru.
+c. File APK berisi kredensial (memang disengaja supaya anggota
+   tinggal tekan START). JANGAN sebarkan APK ke luar grup Anda,
+   atau rotasi password secara berkala.
+
+6) TROUBLESHOOTING
+----------------------------------------------------------
+- "Gagal menghubungkan SSH" di jaringan seluler:
+  operator kadang blok port 22 → pilih SG-SSH-SSL-443.
+- Internet lemot tapi log jalan:
+  coba mode V2Ray (VMess/VLESS) — biasanya lebih encer.
+- Tunnel mati sendiri saat layar mati:
+  Setelan → Aplikasi → KLMPK VPN → Baterai → Izinkan tanpa batasan
+  (Unrestricted).
+- Situs tidak bisa dibuka / DNS gagal (mode SSH):
+  matikan "Private DNS" di pengaturan Android saat tunnel aktif.
+- App hanya jalan di HP 64-bit (arm64-v8a). HP 32-bit lama tidak
+  didukung (binary Xray resmi kini hanya rilis 64-bit).
+
+7) MENGECEK SERVER
+----------------------------------------------------------
+Semua layanan berjalan sebagai systemd di VPS:
+  systemctl status xray stunnel4 ssh
+Config Xray : /usr/local/etc/xray/config.json
+Daftar akun : /root/klmpk-akun.txt
+Verifikasi cepat dari luar: harusnya port 22, 80, 443, 8443 terbuka.
+
+8) BUILD ULANG APK (kalau perlu ubah config/akun)
+----------------------------------------------------------
+1. Edit klmpkvpn/app/src/main/assets/config.json.
+2. Build: gradle :app:assembleRelease (project lengkap ada di
+   folder klmpkvpn/ — sertakan file ini kalau pindah komputer).
+3. APK jadi di app/build/outputs/apk/release/app-release.apk.
+4. Kalau versi naik, ubah versionCode/versionName di app/build.gradle.
+
+9) KREDIT & LISENSI KOMPONEN
+----------------------------------------------------------
+- hev-socks5-tunnel (heiher) — MIT License — tun2socks engine
+- JSch (fork mwiede) — BSD-style license — klien SSH
+- Xray-core (XTLS) — MPL 2.0 — core V2Ray
+- Kredit source awal app: IDLVPN (sebagaimana catatan owner)
+
+Terima kasih — KLMPK VPN oleh Andyyuda.

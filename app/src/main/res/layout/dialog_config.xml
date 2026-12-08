@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Nama config"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"/>
+
+        <EditText
+            android:id="@+id/edCfgName"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#1A2029"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textSize="14sp"
+            android:layout_marginTop="4dp"
+            android:hint="misal: Toko-1"/>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Metode koneksi"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"
+            android:paddingTop="10dp"/>
+
+        <Spinner
+            android:id="@+id/spCfgMode"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#1A2029"
+            android:padding="8dp"
+            android:layout_marginTop="4dp"/>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Host SSH / server"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"
+            android:paddingTop="10dp"/>
+
+        <EditText
+            android:id="@+id/edCfgHost"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#1A2029"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textSize="14sp"
+            android:layout_marginTop="4dp"
+            android:hint="misal: 103.150.xx.xx"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingTop="10dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1.6"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Port"
+                    android:textSize="12sp"
+                    android:textColor="#8A93A5"/>
+
+                <EditText
+                    android:id="@+id/edCfgPort"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:background="#1A2029"
+                    android:padding="10dp"
+                    android:singleLine="true"
+                    android:inputType="number"
+                    android:textSize="14sp"
+                    android:layout_marginTop="4dp"
+                    android:hint="22 / 443 / 80"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/boxSni"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="10dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="SNI / host TLS"
+                    android:textSize="12sp"
+                    android:textColor="#8A93A5"/>
+
+                <EditText
+                    android:id="@+id/edCfgSni"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:background="#1A2029"
+                    android:padding="10dp"
+                    android:singleLine="true"
+                    android:textSize="14sp"
+                    android:layout_marginTop="4dp"
+                    android:hint="opsional"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Username / UUID"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"
+            android:paddingTop="10dp"/>
+
+        <EditText
+            android:id="@+id/edCfgUser"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#1A2029"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textSize="14sp"
+            android:layout_marginTop="4dp"
+            android:hint="username SSH atau UUID V2Ray"/>
+
+        <TextView
+            android:id="@+id/lblPass"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Password"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"
+            android:paddingTop="10dp"/>
+
+        <EditText
+            android:id="@+id/edCfgPass"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#1A2029"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textSize="14sp"
+            android:layout_marginTop="4dp"
+            android:hint="password SSH"/>
+
+        <TextView
+            android:id="@+id/lblPath"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="WebSocket path"
+            android:textSize="12sp"
+            android:textColor="#8A93A5"
+            android:paddingTop="10dp"
+            android:visibility="gone"/>
+
+        <EditText
+            android:id="@+id/edCfgPath"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#1A2029"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textSize="14sp"
+            android:layout_marginTop="4dp"
+            android:hint="/pathws"
+            android:visibility="gone"/>
+
+        <CheckBox
+            android:id="@+id/cbCfgCustom"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Gunakan payload dan proxy kustom"
+            android:textSize="14sp"
+            android:textColor="#D9E2EC"
+            android:paddingTop="8dp"/>
+
+        <LinearLayout
+            android:id="@+id/boxCustom"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Payload (bug host)"
+                android:textSize="12sp"
+                android:textColor="#8A93A5"/>
+
+            <EditText
+                android:id="@+id/edCfgPayload"
+                android:layout_width="match_parent"
+                android:layout_height="72dp"
+                android:background="#1A2029"
+                android:padding="10dp"
+                android:gravity="top"
+                android:textSize="13sp"
+                android:fontFamily="monospace"
+                android:layout_marginTop="4dp"
+                android:hint="GET / HTTP/1.1[crlf]Host: bug.com[crlf][crlf]"/>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingTop="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.4"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Proxy / bug IP"
+                        android:textSize="12sp"
+                        android:textColor="#8A93A5"/>
+
+                    <EditText
+                        android:id="@+id/edCfgProxyIP"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:background="#1A2029"
+                        android:padding="10dp"
+                        android:singleLine="true"
+                        android:textSize="14sp"
+                        android:layout_marginTop="4dp"
+                        android:hint="IP bug / proxy"/>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="10dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Port proxy"
+                        android:textSize="12sp"
+                        android:textColor="#8A93A5"/>
+
+                    <EditText
+                        android:id="@+id/edCfgProxyPort"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:background="#1A2029"
+                        android:padding="10dp"
+                        android:singleLine="true"
+                        android:inputType="number"
+                        android:textSize="14sp"
+                        android:layout_marginTop="4dp"
+                        android:hint="443 / 80"/>
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

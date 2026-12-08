@@ -1,0 +1,166 @@
+package com.klmpk.vpn
+
+import android.content.Context
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+
+class XrayEngine(private val ctx: Context, private val entry: ServerEntry, private val socksPort: Int) {
+    private var process: Process? = null
+
+    @Volatile
+    var ready = false
+        private set
+
+    fun start(): Boolean {
+        val bin = File(ctx.applicationInfo.nativeLibraryDir, "libxray.so")
+        if (!bin.exists()) {
+            LogBus.post("libxray.so tidak ditemukan di ${ctx.applicationInfo.nativeLibraryDir}")
+            return false
+        }
+        val cfgFile = File(ctx.filesDir, "xray-config.json")
+        cfgFile.writeText(buildConfig())
+        LogBus.post("Menjalankan Xray core (${entry.modeLabel}, ${entry.v2Net} → ${entry.serverIP}:${entry.connectPort})…")
+        val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath)
+            .redirectErrorStream(true)
+        val p = try {
+            pb.start()
+        } catch (t: Throwable) {
+            LogBus.post("Gagal menjalankan xray: ${t.message}")
+            return false
+        }
+        process = p
+        Thread {
+            try {
+                p.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line -> if (line.isNotBlank()) LogBus.post("xray: $line") }
+                }
+            } catch (_: Exception) {
+            }
+        }.start()
+        for (i in 1..24) {
+            if (isPortOpen("127.0.0.1", socksPort)) {
+                ready = true
+                LogBus.post("Xray core siap (SOCKS 127.0.0.1:$socksPort)")
+                return true
+            }
+            Thread.sleep(250)
+        }
+        LogBus.post("Xray tidak siap dalam 6 detik")
+        return false
+    }
+
+    fun stop() {
+        try { process?.destroy() } catch (_: Exception) {}
+        try { process?.destroyForcibly() } catch (_: Exception) {}
+        process = null
+        ready = false
+    }
+
+    private fun isPortOpen(host: String, port: Int): Boolean = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(host, port), 500)
+            true
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun buildConfig(): String {
+        val sni = entry.sni.ifEmpty { entry.serverIP }
+        val host = entry.v2Host.ifEmpty { entry.serverIP }
+        val path = entry.v2Path.ifEmpty { "/" }
+        val fp = entry.v2Fp.ifEmpty { "chrome" }
+
+        // security: reality > tls > none (reality ditandai adanya public key pbk)
+        val securityPart = when {
+            entry.v2Pbk.isNotEmpty() ->
+                """"security": "reality",
+        "realitySettings": {"serverName": "$sni", "fingerprint": "$fp",
+          "publicKey": "${entry.v2Pbk}", "shortId": "${entry.v2Sid}"}"""
+            entry.v2TLS -> {
+                val alpn = if (entry.v2Alpn.isNotEmpty())
+                    """, "alpn": [${entry.v2Alpn.split(",").joinToString(", ") { "\"${it.trim()}\"" }}]"""
+                else ""
+                val pin = if (entry.v2Pin.isNotEmpty())
+                    """, "pinnedPeerCertSha256": "${entry.v2Pin.lowercase()}"""" else ""
+                """"security": "tls",
+        "tlsSettings": {"serverName": "$sni", "allowInsecure": true$alpn$pin}"""
+            }
+            else -> """"security": "none""""
+        }
+
+        // transport sesuai field net dari link import
+        val transportPart = when (entry.v2Net) {
+            "grpc" -> """"network": "grpc",
+        "grpcSettings": {"serviceName": "$path", "multiMode": false}"""
+            "xhttp", "splithttp" -> """"network": "xhttp",
+        "xhttpSettings": {"path": "$path", "host": "$host", "mode": "auto"}"""
+            "h2", "http" -> """"network": "h2",
+        "h2Settings": {"path": "$path", "host": ["$host"]}"""
+            "tcp" -> """"network": "tcp",
+        "tcpSettings": {"header": {"type": "none"}}"""
+            else -> """"network": "ws",
+        "wsSettings": {"path": "$path", "headers": {"Host": "$host"}}"""
+        }
+        val stream = "{$securityPart,\n        $transportPart}"
+
+        val flowPart = if (entry.v2Flow.isNotEmpty()) """, "flow": "${entry.v2Flow}"""" else ""
+        val outbound = when (entry.proto) {
+            "vless" -> """
+    {
+      "tag": "proxy",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+        "users": [{"id": "${entry.user}", "encryption": "none"$flowPart, "email": "klmpk"}]}]},
+      "streamSettings": $stream
+    }
+""".trimEnd()
+            "trojan" -> """
+    {
+      "tag": "proxy",
+      "protocol": "trojan",
+      "settings": {"servers": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+        "password": "${entry.user}"}]},
+      "streamSettings": $stream
+    }
+""".trimEnd()
+            "ss" -> """
+    {
+      "tag": "proxy",
+      "protocol": "shadowsocks",
+      "settings": {"servers": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+        "method": "${entry.ssMethod}", "password": "${entry.user}"}]},
+      "streamSettings": $stream
+    }
+""".trimEnd()
+            else -> """
+    {
+      "tag": "proxy",
+      "protocol": "vmess",
+      "settings": {"vnext": [{"address": "${entry.serverIP}", "port": ${entry.connectPort},
+        "users": [{"id": "${entry.user}", "alterId": ${entry.v2Aid}, "security": "auto", "email": "klmpk"}]}]},
+      "streamSettings": $stream
+    }
+""".trimEnd()
+        }
+        return """
+{
+  "log": {"loglevel": "warning"},
+  "inbounds": [
+    {
+      "tag": "sock",
+      "listen": "127.0.0.1",
+      "port": $socksPort,
+      "protocol": "socks",
+      "settings": {"auth": "noauth", "udp": true, "ip": "127.0.0.1"}
+    }
+  ],
+  "outbounds": [
+$outbound,
+    {"tag": "direct", "protocol": "freedom"}
+  ]
+}
+"""
+    }
+}

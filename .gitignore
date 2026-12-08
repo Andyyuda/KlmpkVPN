@@ -1,0 +1,18 @@
+# Android / Gradle
+.gradle/
+local.properties
+.idea/
+*.iml
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Output build tidak ikut repo (CI yang membangun APK)
+*.apk
+*.aab
+*.keystore.id
+
+# OS
+.DS_Store

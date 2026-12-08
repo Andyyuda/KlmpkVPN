@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.klmpk.vpn'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.klmpk.vpn"
+        minSdk 24
+        targetSdk 34
+        versionCode 62
+        versionName "62.0"
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('klmpk-keystore.jks')
+            storePassword 'klmpkvpn2026'
+            keyAlias 'klmpk'
+            keyPassword 'klmpkvpn2026'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    packagingOptions {
+        jniLibs {
+            // penting: .so harus diekstrak ke nativeLibraryDir agar xray bisa dieksekusi
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF',
+                         'META-INF/versions/**/OSGI-INF/**',
+                         'META-INF/LICENSE.md', 'META-INF/LICENSE.txt',
+                         'META-INF/NOTICE.md', 'META-INF/NOTICE.txt',
+                         'META-INF/DEPENDENCIES', 'META-INF/ASL2.0',
+                         'OSGI-INF/**', 'about.html', 'plugin.properties']
+        }
+    }
+}
+
+dependencies {
+    // SSH tunnel engine (fork mwiede: dukungan OpenSSH modern + host key algo baru)
+    implementation 'com.github.mwiede:jsch:0.2.17'
+    // curve25519/ed25519 di Android perlu BouncyCastle
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.78.1'
+    implementation 'org.slf4j:slf4j-android:1.7.36'
+}
