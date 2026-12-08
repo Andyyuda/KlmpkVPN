@@ -310,7 +310,7 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
             if (frag != 0 || dport != 53) continue // selain DNS dibuang → paksa fallback TCP
             val payload = data.copyOfRange(off, data.size)
             val resp = try {
-                dnsOverTcp(session, host, payload)
+                if (entry.sdns) dnsDirect(payload) else dnsOverTcp(session, host, payload)
             } catch (t: Throwable) {
                 LogBus.post("DNS relay: ${t.message ?: t.javaClass.simpleName}")
                 ByteArray(0)
@@ -322,6 +322,25 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
                     udp.send(DatagramPacket(out, out.size, pkt.address, pkt.port))
                 } catch (_: Exception) {}
             }
+        }
+    }
+
+    /**
+     * SlowDNS: DNS dijawab langsung via UDP jaringan asli (proses app
+     * di-exclude dari VPN, jalur UDP 53 tetap terbuka karena tunnel dnstt
+     * sendiri memakainya). Kalau DNS lewat tunnel (bandwidth ~KB/s), query
+     * tidak pernah terjawab dan semua koneksi bengong.
+     */
+    private fun dnsDirect(query: ByteArray): ByteArray {
+        val r = entry.sdnsRes.trim()
+        val resHost = if (r.isEmpty()) "8.8.8.8" else r.substringBefore(':').ifEmpty { r }
+        DatagramSocket().use { sock ->
+            sock.soTimeout = 5000
+            sock.send(DatagramPacket(query, query.size, InetAddress.getByName(resHost), 53))
+            val buf = ByteArray(65535)
+            val rp = DatagramPacket(buf, buf.size)
+            sock.receive(rp)
+            return rp.data.copyOfRange(0, rp.length)
         }
     }
 

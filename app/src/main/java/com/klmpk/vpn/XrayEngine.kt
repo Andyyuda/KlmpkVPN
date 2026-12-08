@@ -157,9 +157,16 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     }
 """.trimEnd()
         }
+        // SlowDNS: DNS/QUIC WAJIB keluar direct (jaringan asli, proses app
+        // di-exclude dari VPN). Kalau DNS ikut masuk tunnel (bandwidth ~KB/s),
+        // query tidak pernah terjawab dan semua koneksi bengong.
+        val routingPart = if (sdnsOn) """
+  "routing": {"rules": [
+    {"type": "field", "outboundTag": "direct", "network": "udp", "port": "53,443"}
+  ]},""" else ""
         return """
 {
-  "log": {"loglevel": "warning"},
+  "log": {"loglevel": "warning"},$routingPart
   "inbounds": [
     {
       "tag": "sock",

@@ -18,7 +18,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v63 (SlowDNS + host header)"
+        android:text="Owner: Andyyuda — v64 (fix DNS bengong SlowDNS)"
         android:textSize="13sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"

@@ -224,7 +224,9 @@ class TunnelService : VpnService() {
             LogBus.post("TUN fd=$fd — menyalakan tun2socks (hev)…")
 
             val cfgFile = File(filesDir, "hev.yaml")
-            cfgFile.writeText(hevConfig(SOCKS_PORT))
+            // SlowDNS: MTU kecil (1400) — segment 8500 byte membuat tunnel
+            // DNS (bandwidth ~KB/s) macet total pada koneksi besar.
+            cfgFile.writeText(hevConfig(SOCKS_PORT, if (entry.sdns) 1400 else 8500))
             val ok = hev.htproxy.TProxyService.TProxyStartService(cfgFile.absolutePath, fd)
             if (!ok) {
                 LogBus.post("tun2socks gagal start.")
@@ -245,10 +247,10 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun hevConfig(socksPort: Int): String = """
+    private fun hevConfig(socksPort: Int, mtu: Int): String = """
         tunnel:
           name: tun0
-          mtu: 8500
+          mtu: $mtu
           ipv4: 198.18.0.1
           icmp: 'off'
         socks5:
