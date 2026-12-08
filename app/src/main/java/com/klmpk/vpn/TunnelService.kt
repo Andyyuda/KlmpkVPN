@@ -70,14 +70,53 @@ class TunnelService : VpnService() {
 
         private val stopRequested = AtomicBoolean(false)
         private var serviceRef: TunnelService? = null
+        // Entry terakhir yang diminta + penghitung sambung-ulang otomatis.
+        private var lastEntryIdx = -1
+        private var reconnectCount = 0
 
         fun requestStop() {
             val ref = serviceRef ?: return
-            if (stopRequested.compareAndSet(false, true)) ref.stopTunnel()
+            if (stopRequested.compareAndSet(false, true)) {
+                // Selalu catat PENYEBAB stop — tanpa ini "DISCONNECTED" tanpa
+                // alasan membuat user bingung (kasus 14:03:26).
+                LogBus.post("DISCONNECT — diminta dari tombol app.")
+                ref.stopTunnel()
+            }
         }
 
+        /**
+         * Engine (SSH/xray) mati saat tunnel seharusnya hidup → sambung ulang
+         * OTOMATIS (ala NS Tunnel Pro: "keluar, aplikasi akan sambung ulang").
+         * Maks 3 percobaan beruntun; sukses (AKTIF) mengembalikan hitungan 0.
+         */
         fun notifyEngineDead() {
-            if (isRunning && !stopRequested.getAndSet(true)) serviceRef?.stopTunnel()
+            val ref = serviceRef
+            if (ref == null || !isRunning || stopRequested.getAndSet(true)) return
+            val idx = lastEntryIdx
+            if (idx < 0) {
+                ref.stopTunnel()
+                return
+            }
+            reconnectCount++
+            if (reconnectCount > 3) {
+                LogBus.post("Sambung ulang 3x gagal beruntun — tunnel dihentikan.")
+                ref.stopTunnel()
+                return
+            }
+            LogBus.post("Sesi engine terputus — sambung ulang otomatis (percobaan $reconnectCount/3)…")
+            val ctx = ref.applicationContext
+            Thread {
+                try { ref.stopTunnel() } catch (_: Throwable) {}
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
+                LogBus.post("Menyambungkan ulang SlowDNS/engine…")
+                try {
+                    val it = Intent(ctx, TunnelService::class.java).putExtra(EXTRA_ENTRY, idx)
+                    if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(it)
+                    else ctx.startService(it)
+                } catch (t: Throwable) {
+                    LogBus.post("Sambung ulang gagal: ${t.message}")
+                }
+            }.start()
         }
     }
 
@@ -117,6 +156,7 @@ class TunnelService : VpnService() {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putInt(PREF_LAST_ENTRY, idx).apply()
         }
+        lastEntryIdx = idx
         if (isRunning) {
             LogBus.post("Tunnel sudah berjalan. Tekan STOP dulu.")
             return START_STICKY
@@ -274,6 +314,7 @@ class TunnelService : VpnService() {
 
             LogBus.post("KLMPK VPN AKTIF ✓ trafik lewat ${entry.serverIP} (${entry.modeLabel})")
             updateNotif("AKTIF — ${entry.modeLabel} → ${entry.serverIP}")
+            reconnectCount = 0
             startAutoPing(entry)
             while (isRunning && hev.htproxy.TProxyService.TProxyIsRunning()) {
                 Thread.sleep(1000)

@@ -119,6 +119,9 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
             }, "socks-conn").start()
         }
         LogBus.post("SSH engine berhenti menerima koneksi.")
+        // SOCKS mati saat TUN masih naik = bengong diam-diam. Jangan biarkan:
+        // minta service sambung ulang (kecuali user memang meminta stop).
+        if (running.get()) TunnelService.notifyEngineDead()
     }
 
     private fun connect(): Session {
