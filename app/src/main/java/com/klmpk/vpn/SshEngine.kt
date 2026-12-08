@@ -125,8 +125,25 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         s.setServerAliveCountMax(6)
         s.setTimeout(0)
         s.setSocketFactory(tunnelFactory())
-        LogBus.post("Menghubungkan SSH ${entry.serverIP}:${entry.connectPort}…")
-        s.connect(20000)
+        // Tunnel DNS lambat: handshake SSH butuh banyak round trip kecil —
+        // timeout 20 detik selalu gagal di SlowDNS. Beri 90 detik + petunjuk.
+        val timeout = if (entry.sdns) 90000 else 20000
+        LogBus.post("Menghubungkan SSH ${entry.serverIP}:${entry.connectPort}… (maks ${timeout / 1000}s)")
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        Thread {
+            try {
+                Thread.sleep(12000)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (!done.get())
+                LogBus.post("SSH handshake masih berjalan — tunnel DNS lambat, mohon tunggu…")
+        }.start()
+        try {
+            s.connect(timeout)
+        } finally {
+            done.set(true)
+        }
         return s
     }
 

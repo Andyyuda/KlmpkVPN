@@ -18,7 +18,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v64 (fix DNS bengong SlowDNS)"
+        android:text="Owner: Andyyuda — v65 (ping, clear log, SSH SlowDNS fix)"
         android:textSize="13sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"
@@ -110,6 +110,35 @@
         android:textStyle="bold"
         android:textColor="#FFFFFF"
         android:textSize="16sp"/>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginTop="10dp">
+
+        <Button
+            android:id="@+id/btnPing"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:backgroundTint="#319795"
+            android:text="PING"
+            android:textStyle="bold"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"/>
+
+        <Button
+            android:id="@+id/btnClear"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="#4A5568"
+            android:text="CLEAR LOG"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"/>
+    </LinearLayout>
 
     <TextView
         android:id="@+id/txtStatus"

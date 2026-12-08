@@ -39,6 +39,8 @@ class MainActivity : Activity() {
     private lateinit var btnDelete: Button
     private lateinit var btnStart: Button
     private lateinit var btnStop: Button
+    private lateinit var btnPing: Button
+    private lateinit var btnClear: Button
     private lateinit var txtStatus: TextView
     private lateinit var txtLog: TextView
     private lateinit var scLog: ScrollView
@@ -87,6 +89,8 @@ class MainActivity : Activity() {
         btnDelete = findViewById(R.id.btnDelete)
         btnStart = findViewById(R.id.btnStart)
         btnStop = findViewById(R.id.btnStop)
+        btnPing = findViewById(R.id.btnPing)
+        btnClear = findViewById(R.id.btnClear)
         txtStatus = findViewById(R.id.txtStatus)
         txtLog = findViewById(R.id.txtLog)
         scLog = findViewById(R.id.scLog)
@@ -105,6 +109,11 @@ class MainActivity : Activity() {
         btnStop.setOnClickListener {
             TunnelService.requestStop()
             Toast.makeText(this, "Menghentikan tunnel…", Toast.LENGTH_SHORT).show()
+        }
+        btnPing.setOnClickListener { runPing() }
+        btnClear.setOnClickListener {
+            LogBus.clear()
+            txtLog.text = "Log dibersihkan.\n"
         }
 
         loadConfigs()
@@ -581,6 +590,78 @@ class MainActivity : Activity() {
             },
             net = "tcp"
         )
+    }
+
+    // ---------- Ping (ala 1FTunnel) ----------
+
+    // Tunnel jalan → ping lewat jalur penuh VPN (SOCKS → engine → tunnel → server
+    // → 1.1.1.1:53) supaya terlihat RTT asli koneksi. Tunnel mati → TCP langsung
+    // ke server (SlowDNS: ke NS domain port 53, jalur yang dipakai tunnel).
+    private fun runPing() {
+        val c = configs.getOrNull(selectedIndex)
+        if (c == null) {
+            Toast.makeText(this, "Belum ada config — buat dulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Thread {
+            val viaTunnel = TunnelService.isRunning
+            val target: String
+            val port: Int
+            if (viaTunnel) {
+                target = "1.1.1.1"; port = 53
+                LogBus.post("PING via tunnel → $target:$port (jalur penuh VPN)…")
+            } else if (c.slowDns) {
+                target = c.nsDomain.ifEmpty { c.host }; port = 53
+                LogBus.post("PING Server (TCP) $target:$port (langsung, tanpa tunnel)…")
+            } else {
+                target = c.host
+                port = c.port.toIntOrNull() ?: 22
+                LogBus.post("PING Server (TCP) $target:$port (langsung, tanpa tunnel)…")
+            }
+            val ok = mutableListOf<Long>()
+            for (i in 1..3) {
+                val ms = if (viaTunnel) pingSocks(target, port) else pingTcp(target, port)
+                if (ms >= 0) {
+                    ok.add(ms)
+                    LogBus.post("Ping $i: $ms ms")
+                } else {
+                    LogBus.post("Ping $i: timeout / gagal")
+                }
+                Thread.sleep(300)
+            }
+            if (ok.isNotEmpty()) {
+                LogBus.post(
+                    "PING $target: rata-rata ${ok.sum() / ok.size} ms " +
+                        "(terbaik ${ok.min()} ms, ${ok.size}/3 sukses)"
+                )
+            } else {
+                LogBus.post("PING gagal — server tidak merespons (diblokir carrier atau server mati)")
+            }
+        }.start()
+    }
+
+    private fun pingTcp(host: String, port: Int): Long = try {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        java.net.Socket().use {
+            it.connect(java.net.InetSocketAddress(host, port), 5000)
+        }
+        android.os.SystemClock.elapsedRealtime() - t0
+    } catch (_: Throwable) {
+        -1
+    }
+
+    private fun pingSocks(host: String, port: Int): Long = try {
+        val proxy = java.net.Proxy(
+            java.net.Proxy.Type.SOCKS,
+            java.net.InetSocketAddress("127.0.0.1", TunnelService.SOCKS_PORT)
+        )
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        java.net.Socket(proxy).use {
+            it.connect(java.net.InetSocketAddress.createUnresolved(host, port), 15000)
+        }
+        android.os.SystemClock.elapsedRealtime() - t0
+    } catch (_: Throwable) {
+        -1
     }
 
     // ---------- Start / Stop ----------

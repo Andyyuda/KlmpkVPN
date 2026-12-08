@@ -95,16 +95,22 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
     private fun resolveResolver(): String {
         val r = entry.sdnsRes.trim()
-        if (r.isNotEmpty()) return if (r.contains(":")) r else "$r:53"
-        // AUTO — deteksi DNS jaringan aktif
+        // Kosong ATAU 8.8.8.8 (default lama) → AUTO: pakai DNS carrier (pola
+        // 1FTunnel "otomatis") — RTT lebih kecil ke NS dan tidak kena
+        // rate-limit Google Public DNS yang membenci pola query dnstt.
+        if (r.isNotEmpty() && r != "8.8.8.8" && r != "8.8.8.8:53")
+            return if (r.contains(":")) r else "$r:53"
         return try {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             for (n in cm.allNetworks) {
                 val lp: LinkProperties = cm.getLinkProperties(n) ?: continue
                 val dns = lp.dnsServers.firstOrNull() ?: continue
                 val host = dns.hostAddress ?: continue
-                return if (host.contains(":")) "[$host]:53" else "$host:53"
+                val picked = if (host.contains(":")) "[$host]:53" else "$host:53"
+                LogBus.post("SlowDNS resolver AUTO → DNS carrier $picked")
+                return picked
             }
+            LogBus.post("SlowDNS resolver AUTO tidak ketemu → fallback $FALLBACK_RESOLVER")
             FALLBACK_RESOLVER
         } catch (_: Throwable) {
             FALLBACK_RESOLVER
