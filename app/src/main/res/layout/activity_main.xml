@@ -18,7 +18,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v66 (dnstt 1FTunnel + failover type)"
+        android:text="Owner: Andyyuda — v67 (auth retry + resolver carrier + dnstt log)"
         android:textSize="13sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"

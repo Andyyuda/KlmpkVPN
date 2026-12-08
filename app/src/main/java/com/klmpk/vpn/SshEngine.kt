@@ -115,10 +115,51 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         LogBus.post("SSH engine berhenti menerima koneksi.")
     }
 
+    /**
+     * Konek SSH dengan retry username. Banyak config tunneling menulis
+     * username berbentuk domain (mis. "zlkfyr.klmpk.biz.id" atau
+     * "user@server.com") — server SSH sering hanya mengenal bagian depannya.
+     * Coba username apa adanya, lalu varian yang dipangkas. Auth lewat
+     * password + keyboard-interactive.
+     */
     private fun connect(): Session {
+        val variants = usernameVariants()
+        var lastEx: Exception? = null
+        for ((i, u) in variants.withIndex()) {
+            try {
+                if (i > 0) LogBus.post("Username '${variants[0]}' ditolak — mencoba username '$u'…")
+                return connectAs(u)
+            } catch (e: com.jcraft.jsch.JSchException) {
+                lastEx = e
+                val msg = e.message ?: ""
+                if (msg.contains("Auth fail", true) || msg.contains("auth fail", true)) {
+                    continue
+                }
+                throw e
+            }
+        }
+        LogBus.post(
+            "AUTH GAGAL: server menolak username/password. " +
+                "Username config: '${entry.user}'. Cek EDIT → username & password " +
+                "(biasanya user saja tanpa domain, mis. 'zlkfyr')."
+        )
+        throw lastEx ?: com.jcraft.jsch.JSchException("Auth fail")
+    }
+
+    private fun usernameVariants(): List<String> {
+        val u = entry.user.trim()
+        val list = LinkedHashSet<String>()
+        list.add(u)
+        if (u.contains('@')) list.add(u.substringBeforeLast('@').trim())
+        if (u.contains('.')) list.add(u.substringBefore('.').trim())
+        return list.filter { it.isNotEmpty() }
+    }
+
+    private fun connectAs(user: String): Session {
         val jsch = JSch()
-        val s = jsch.getSession(entry.user, entry.serverIP, entry.connectPort)
+        val s = jsch.getSession(user, entry.serverIP, entry.connectPort)
         s.setPassword(entry.pass)
+        s.setUserInfo(kwUserInfo(entry.pass))
         s.setConfig("StrictHostKeyChecking", "no")
         s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
         s.setServerAliveInterval(15000)
@@ -128,7 +169,7 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         // Tunnel DNS lambat: handshake SSH butuh banyak round trip kecil —
         // timeout 20 detik selalu gagal di SlowDNS. Beri 90 detik + petunjuk.
         val timeout = if (entry.sdns) 90000 else 20000
-        LogBus.post("Menghubungkan SSH ${entry.serverIP}:${entry.connectPort}… (maks ${timeout / 1000}s)")
+        LogBus.post("Menghubungkan SSH ${entry.serverIP}:${entry.connectPort} (user '$user')… (maks ${timeout / 1000}s)")
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         Thread {
             try {
@@ -146,6 +187,21 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         }
         return s
     }
+
+    /** UserInfo untuk keyboard-interactive: jawab semua prompt dengan password. */
+    private fun kwUserInfo(pass: String): com.jcraft.jsch.UserInfo =
+        object : com.jcraft.jsch.UserInfo, com.jcraft.jsch.UIKeyboardInteractive {
+            override fun getPassphrase(): String = pass
+            override fun getPassword(): String = pass
+            override fun promptPassword(message: String?): Boolean = true
+            override fun promptPassphrase(message: String?): Boolean = true
+            override fun promptYesNo(message: String?): Boolean = true
+            override fun showMessage(message: String?) {}
+            override fun promptKeyboardInteractive(
+                destination: String?, name: String?, instruction: String?,
+                prompts: Array<out String>?, echo: BooleanArray?
+            ): Array<out String>? = arrayOf(pass)
+        }
 
     // ---------- SOCKS5 ----------
 
@@ -349,8 +405,12 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
      * tidak pernah terjawab dan semua koneksi bengong.
      */
     private fun dnsDirect(query: ByteArray): ByteArray {
-        val r = entry.sdnsRes.trim()
-        val resHost = if (r.isEmpty()) "8.8.8.8" else r.substringBefore(':').ifEmpty { r }
+        // Pakai resolver yang sama dengan tunnel (DNS carrier hasil AUTO);
+        // kalau tidak ada, baru default 8.8.8.8.
+        val resHost = DnsttEngine.chosenResolver
+            ?.trim()?.substringBeforeLast(':')?.removeSurrounding("[", "]")
+            ?.takeIf { it.isNotEmpty() }
+            ?: entry.sdnsRes.trim().substringBefore(':').ifEmpty { "8.8.8.8" }
         DatagramSocket().use { sock ->
             sock.soTimeout = 5000
             sock.send(DatagramPacket(query, query.size, InetAddress.getByName(resHost), 53))
