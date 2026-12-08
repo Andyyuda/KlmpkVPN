@@ -20,17 +20,21 @@ import java.net.SocketTimeoutException
  *   - domain ns-*   → sshd (mode SSH SlowDNS)
  *   - domain nsx-*  → xray-route per path (/vmess /vless /trojan → injector)
  *
- * Penting (hasil tes end-to-end):
- * - Port lokal 127.0.0.1:PORT ter-bind SEJAK CLIENT START — jadi "port
- *   terbuka" BUKAN bukti tunnel hidup. Kesiapan diuji lewat probe nyata:
- *   banner SSH (mode ssh) atau respons HTTP ws (mode xray).
- * - Delegasi NS di DNS publik sering "lame" (NS domain tanpa A record) —
- *   resolver publik/carrier tidak bisa meneruskan query. Kandidat resolver
- *   pertama yang paling andal adalah IP SERVER langsung :53 (tempat
- *   dnstt-server listen), persis perilaku inject SlowDNS pada umumnya.
+ * Penting (hasil bedah tuntas APK NS Tunnel Pro + tes end-to-end):
+ * - Binari yang dipakai sekarang adalah FORK dnstt-client automode (10 mode
+ *   record: vx/rx/aaaa/ns/cname/mx/srv/null/a/txt) — bukan dnstt upstream
+ *   yang TXT-only. Server autoscript KLMPK TERBUKTI menerima mode kustom
+ *   (tes sandbox: "slowdns mode vx: handshake ok" <1 dtk). Client TXT-only
+ *   bengong di carrier yang memfilter query TXT — inilah penyebab utama.
+ * - Port lokal 127.0.0.1:PORT ter-bind SEJAK CLIENT START — kesiapan diuji
+ *   lewat probe nyata: banner SSH (mode ssh) atau respons HTTP ws (xray).
+ * - Urutan resolver mengikuti NS Tunnel Pro (terbukti jalan di carrier
+ *   user): DNS jaringan/carrier dulu → IP server langsung :53 → 8.8.8.8.
+ *   Resolver eksplisit (field Resolver) tetap paling atas kalau diisi.
+ * - Mode sukses terakhir disimpan (prefs) dan dipakai sebagai -first-mode
+ *   pada konek berikutnya, persis lastGoodMode NS Tunnel Pro.
  * - Kalau SEMUA kandidat gagal → start() return false → TunnelService
- *   otomatis fallback koneksi DIRECT (ala 1FTunnel yang mengabaikan
- *   SlowDNS dan konek langsung ke server).
+ *   otomatis fallback koneksi DIRECT.
  */
 class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
@@ -39,13 +43,27 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         const val PORT = 7505
         const val FALLBACK_RESOLVER = "8.8.8.8:53"
 
+        // Mode record kustom fork dnstt (server autoscript KLMPK = fork
+        // multi-mode; bukan upstream TXT-only).
+        val MODE_NAMES = listOf(
+            "vx", "rx", "aaaa", "ns", "cname", "mx", "srv", "null", "a", "txt"
+        )
+
         // Batas waktu tiap tahap per kandidat resolver.
         private const val BIND_WAIT_MS = 3000L
-        // Banner/respons pertama lewat tunnel DNS butuh ~4s di sandbox (setup
-        // sesi noise + stream pertama). Beri longgar 10s — di carrier yang
-        // lebih lambat angka ini bisa naik 2x.
-        private const val PROBE_BUDGET_MS = 10000L
+        // Binary fork memutar mode (vx→…→txt) sampai handshake ok — vx
+        // menang <1 dtk di sandbox, di carrier bisa butuh beberapa mode.
+        private const val PROBE_BUDGET_MS = 18000L
     }
+
+    private val prefs by lazy {
+        ctx.getSharedPreferences("klmpk_vpn_settings", Context.MODE_PRIVATE)
+    }
+
+    // Mode yang terakhir sukses handshake → -first-mode koneksi berikutnya
+    // (persis mekanisme lastGoodMode NS Tunnel Pro).
+    @Volatile
+    private var goodMode: String = ""
 
     private var process: Process? = null
 
@@ -73,14 +91,24 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             LogBus.post("SlowDNS: Nameserver dan Public Key wajib diisi")
             return false
         }
+        // Mode sukses terakhir (prefs) → -first-mode. Binary fork tetap
+        // mencoba mode lain kalau mode pertama gagal.
+        goodMode = prefs.getString("sdns_last_good_mode", "")?.trim()?.lowercase().orEmpty()
+        if (goodMode !in MODE_NAMES) goodMode = ""
+
+        // Urutan resolver ala NS Tunnel Pro (terbukti jalan di carrier):
+        // resolver eksplisit → DNS carrier/jaringan → IP server :53 → 8.8.8.8.
         val candidates = buildList {
             val r = entry.sdnsRes.trim()
             if (r.isNotEmpty()) add(if (r.contains(":")) r else "$r:53")
-            if (entry.serverIP.isNotBlank()) add("${entry.serverIP}:53")
             addAll(deviceDnsCandidates())
+            if (entry.serverIP.isNotBlank()) add("${entry.serverIP}:53")
             add(FALLBACK_RESOLVER)
         }.distinct()
-        LogBus.post("dnstt-client: NS=$ns pubkey=${pub.take(12)}… kandidat resolver=$candidates")
+        LogBus.post(
+            "dnstt-client(fork automode): NS=$ns pubkey=${pub.take(12)}… " +
+                "first-mode=${goodMode.ifEmpty { "auto" }} kandidat resolver=$candidates"
+        )
 
         for (res in candidates) {
             if (cancelled) return false
@@ -88,7 +116,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             if (runCandidate(bin, ns, pub, res)) {
                 resolverAddr = res
                 ready = true
-                LogBus.post("SlowDNS siap ✓ (resolver $res, tunnel TCP 127.0.0.1:$PORT ↔ NS $ns)")
+                LogBus.post(
+                    "SlowDNS siap ✓ (resolver $res, mode ${goodMode.ifEmpty { "auto" }}, " +
+                        "tunnel TCP 127.0.0.1:$PORT ↔ NS $ns)"
+                )
                 return true
             }
             killCurrent()
@@ -97,15 +128,20 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         return false
     }
 
-    /** Jalankan dnstt-client dengan satu resolver, tunggu bind + probe nyata. */
+    /** Jalankan dnstt-client fork dengan satu resolver, tunggu bind + probe nyata. */
     private fun runCandidate(bin: File, ns: String, pub: String, res: String): Boolean {
-        val pb = ProcessBuilder(
+        val args = mutableListOf(
             bin.absolutePath,
             "-udp", res,
-            "-pubkey", pub,
-            ns,
-            "127.0.0.1:$PORT"
-        ).redirectErrorStream(true)
+            "-pubkey", pub
+        )
+        if (goodMode.isNotEmpty()) {
+            args.add("-first-mode")
+            args.add(goodMode)
+        }
+        args.add(ns)
+        args.add("127.0.0.1:$PORT")
+        val pb = ProcessBuilder(args).redirectErrorStream(true)
         val p = try {
             pb.start()
         } catch (t: Throwable) {
@@ -115,8 +151,27 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         process = p
         Thread {
             try {
+                val okRegex = Regex("slowdns mode (${MODE_NAMES.joinToString("|")}): handshake ok")
                 p.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line -> if (line.isNotBlank()) LogBus.post("dnstt: $line") }
+                    lines.forEach { line ->
+                        if (line.isBlank()) return@forEach
+                        LogBus.post("dnstt: $line")
+                        val m = okRegex.find(line)
+                        if (m != null) {
+                            goodMode = m.groupValues[1]
+                            try {
+                                prefs.edit().putString("sdns_last_good_mode", goodMode).apply()
+                            } catch (_: Exception) {
+                            }
+                        } else if (line.contains("operation not permitted") ||
+                            line.contains("sendto:")
+                        ) {
+                            LogBus.post(
+                                "SlowDNS: paket UDP 53 diblokir carrier " +
+                                    "(operation not permitted) — mencoba resolver lain…"
+                            )
+                        }
+                    }
                 }
             } catch (_: Exception) {
             }
