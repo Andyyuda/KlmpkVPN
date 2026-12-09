@@ -765,10 +765,17 @@ class SshEngine(
     }
 
     private fun sendPayload(s: Socket, connHost: String, connPort: Int) {
+        // Placeholder gaya 1FTunnel + HTTP Custom: [ua]/[method]/[version]
+        // (HC), [host]/[port]/[user]/[pass]/[proxy]/[proxy_port] (1FT) —
+        // payload dari HC/1FTunnel bisa ditempel langsung tanpa diedit.
         var pl = entry.payload
             .replace("[crlf]", "\r\n").replace("[CRLF]", "\r\n")
             .replace("[lf]", "\n").replace("[LF]", "\n")
             .replace("[cr]", "\r")
+            .replace("[method]", "GET").replace("[METHOD]", "GET")
+            .replace("[version]", "HTTP/1.1").replace("[VERSION]", "HTTP/1.1")
+            .replace("[ua]", HC_USER_AGENT).replace("[UA]", HC_USER_AGENT)
+            .replace("[hostname]", connHost)
             .replace("[host]", entry.serverIP).replace("[HOST]", entry.serverIP)
             .replace("[port]", entry.connectPort.toString())
             .replace("[user]", entry.user).replace("[USER]", entry.user)
@@ -782,6 +789,13 @@ class SshEngine(
             flush()
         }
         readResponseHead(s, allowPassthrough = !entry.isSSL)
+    }
+
+    companion object {
+        // User-Agent bawaan untuk placeholder [ua] gaya HTTP Custom.
+        private const val HC_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/124.0.0.0 Mobile Safari/537.36"
     }
 
     private fun sendProxyConnect(s: Socket) {

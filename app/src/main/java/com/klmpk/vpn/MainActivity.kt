@@ -114,6 +114,13 @@ class MainActivity : Activity() {
     private lateinit var dlgNs: EditText
     private lateinit var dlgPub: EditText
     private lateinit var dlgRes: EditText
+    // Dual profil SlowDNS (1 libdnstt): 1FTunnel / VPN Custom & HTTP Custom
+    private lateinit var dlgSdnsStyle: Spinner
+    private lateinit var boxSdns1ft: LinearLayout
+    private lateinit var boxSdnsHc: LinearLayout
+    private lateinit var dlgHcNs: EditText
+    private lateinit var dlgHcPub: EditText
+    private lateinit var dlgHcRes: EditText
     // Jalur khusus HC "SSH via Xray": UUID/password Xray terpisah dari akun SSH
     private lateinit var boxXUser: LinearLayout
     private lateinit var dlgXUser: EditText
@@ -273,6 +280,12 @@ class MainActivity : Activity() {
         dlgNs = view.findViewById(R.id.edCfgNsDomain)
         dlgPub = view.findViewById(R.id.edCfgPubKey)
         dlgRes = view.findViewById(R.id.edCfgResolver)
+        dlgSdnsStyle = view.findViewById(R.id.spCfgSdnsStyle)
+        boxSdns1ft = view.findViewById(R.id.boxSdns1ft)
+        boxSdnsHc = view.findViewById(R.id.boxSdnsHc)
+        dlgHcNs = view.findViewById(R.id.edCfgHcNs)
+        dlgHcPub = view.findViewById(R.id.edCfgHcPub)
+        dlgHcRes = view.findViewById(R.id.edCfgHcRes)
         boxXUser = view.findViewById(R.id.boxXUser)
         dlgXUser = view.findViewById(R.id.edCfgXUser)
 
@@ -282,7 +295,21 @@ class MainActivity : Activity() {
                 toggleSections(MODE_SPECS[pos])
             }
 
-            override fun onNothingSelected(p: AdapterView<*>?) {}
+            override fun onNothingSelected(p: AdapterView<*>) {}
+        }
+        // Dual profil SlowDNS: pilih field yang tampil — keduanya jalan di
+        // libdnstt yang sama, profil aktif saja yang dikirim ke engine.
+        dlgSdnsStyle.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            listOf("1FTunnel / VPN Custom (ns-* / nsx-*)", "HTTP Custom (slow-*)")
+        )
+        dlgSdnsStyle.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                updateSdnsBoxes()
+            }
+
+            override fun onNothingSelected(p: AdapterView<*>) {}
         }
         dlgCustom.setOnCheckedChangeListener { _, checked ->
             boxCustom.visibility = if (checked) View.VISIBLE else View.GONE
@@ -313,6 +340,10 @@ class MainActivity : Activity() {
             dlgNs.setText(c.nsDomain)
             dlgPub.setText(c.pubKey)
             dlgRes.setText(c.dnsResolver)
+            dlgSdnsStyle.setSelection(if (c.sdnsStyle == "hc") 1 else 0, false)
+            dlgHcNs.setText(c.hcNs)
+            dlgHcPub.setText(c.hcPub)
+            dlgHcRes.setText(c.hcRes)
             dlgXUser.setText(c.xUser)
         } else {
             // jangan langsung diisi — semua kosong, user mengetik sendiri
@@ -333,6 +364,10 @@ class MainActivity : Activity() {
             dlgNs.text.clear()
             dlgPub.text.clear()
             dlgRes.text.clear()
+            dlgSdnsStyle.setSelection(0, false)
+            dlgHcNs.text.clear()
+            dlgHcPub.text.clear()
+            dlgHcRes.text.clear()
             dlgXUser.text.clear()
         }
         toggleSections(if (isEdit) MODE_SPECS[dlgMode.selectedItemPosition.coerceAtLeast(0)] else MODE_SPECS[0])
@@ -374,12 +409,22 @@ class MainActivity : Activity() {
         boxCustom.visibility =
             if (payloadUsable && !sdns && dlgCustom.isChecked) View.VISIBLE else View.GONE
         boxSlowdns.visibility = if (sdns) View.VISIBLE else View.GONE
+        // Pemilih profil SlowDNS hanya relevan saat SlowDNS aktif
+        dlgSdnsStyle.visibility = if (sdns) View.VISIBLE else View.GONE
+        updateSdnsBoxes()
         // Jalur SlowDNS dan jalur HC tidak boleh digabung di UI — jalur HC
         // (SSH WS / SSH via Xray) diberi catatan agar user tidak mengaktifkan
         // SlowDNS bersamaan (SlowDNS tetap berjalan utuh di mode lama).
         if (sdns && (proto == "ssh-ws" || isSshXray)) {
             LogBus.post("Catatan: SlowDNS + jalur HC tidak digabung — jalur HC diabaikan saat SlowDNS aktif.")
         }
+    }
+
+    /** Tampilkan field profil SlowDNS aktif saja — keduanya jalan di 1 libdnstt. */
+    private fun updateSdnsBoxes() {
+        val hc = dlgSdnsStyle.selectedItemPosition == 1
+        boxSdns1ft.visibility = if (hc) View.GONE else View.VISIBLE
+        boxSdnsHc.visibility = if (hc) View.VISIBLE else View.GONE
     }
 
     private fun validateDialog(proto: String): String? {
@@ -399,10 +444,18 @@ class MainActivity : Activity() {
             ) return "Payload atau proxy minimal satu yang diisi"
         }
         if (dlgSlowdns.isChecked) {
-            if (dlgNs.text.toString().trim().isEmpty())
-                return "Nameserver SlowDNS wajib diisi (domain ns-*/nsx-* dari autoscript)"
-            if (dlgPub.text.toString().trim().isEmpty())
-                return "Public Key SlowDNS wajib diisi (64 hex dari autoscript)"
+            // Validasi per profil aktif — dua profil, satu libdnstt
+            if (dlgSdnsStyle.selectedItemPosition == 1) {
+                if (dlgHcNs.text.toString().trim().isEmpty())
+                    return "Host NS HTTP Custom wajib diisi (domain slow-* dari autoscript)"
+                if (dlgHcPub.text.toString().trim().isEmpty())
+                    return "Public Key HC wajib diisi (64 hex blok HC — beda dari blok 1FT)"
+            } else {
+                if (dlgNs.text.toString().trim().isEmpty())
+                    return "Nameserver SlowDNS wajib diisi (domain ns-*/nsx-* dari autoscript)"
+                if (dlgPub.text.toString().trim().isEmpty())
+                    return "Public Key SlowDNS wajib diisi (64 hex dari autoscript)"
+            }
         }
         return null
     }
@@ -436,6 +489,10 @@ class MainActivity : Activity() {
             tls = spec.tls,
             xUser = dlgXUser.text.toString().trim(),
             slowDns = dlgSlowdns.isChecked,
+            sdnsStyle = if (dlgSdnsStyle.selectedItemPosition == 1) "hc" else "1ft",
+            hcNs = dlgHcNs.text.toString().trim(),
+            hcPub = dlgHcPub.text.toString().trim(),
+            hcRes = dlgHcRes.text.toString().trim(),
             nsDomain = dlgNs.text.toString().trim(),
             pubKey = dlgPub.text.toString().trim(),
             dnsResolver = dlgRes.text.toString().trim()

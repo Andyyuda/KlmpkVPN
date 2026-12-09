@@ -39,9 +39,16 @@ object ConfigStore {
         val method: String = "",        // cipher shadowsocks
         val xUser: String = "",         // jalur HC SSH via Xray: UUID/password Xray (kosong = pakai user)
         val slowDns: Boolean = false,   // transport SlowDNS (dnstt)
-        val nsDomain: String = "",      // Nameserver dnstt (ns-*/nsx-*.domain)
-        val pubKey: String = "",        // public key dnstt (64 hex)
-        val dnsResolver: String = ""    // resolver DNS (kosong = AUTO)
+        val nsDomain: String = "",      // Profil 1FTunnel: Nameserver (ns-*/nsx-*.domain)
+        val pubKey: String = "",        // Profil 1FTunnel: public key dnstt (64 hex)
+        val dnsResolver: String = "",   // Profil 1FTunnel: resolver DNS (kosong = AUTO)
+        // Dual profil SlowDNS gaya 1FTunnel + HTTP Custom — SATU libdnstt
+        // yang sama (DnsttEngine tidak berubah), hanya profil parameter yang
+        // dipilih yang dikirim ke engine.
+        val sdnsStyle: String = "1ft",  // "1ft" | "hc"
+        val hcNs: String = "",          // Profil HC: Host NS (slow-*.domain)
+        val hcPub: String = "",         // Profil HC: public key (beda dari 1FT)
+        val hcRes: String = ""          // Profil HC: resolver (kosong = AUTO/operator)
     )
 
     private const val FILE = "user_configs.json"
@@ -83,7 +90,11 @@ object ConfigStore {
                         slowDns = o.optBoolean("slowDns", false),
                         nsDomain = o.optString("nsDomain"),
                         pubKey = o.optString("pubKey"),
-                        dnsResolver = o.optString("dnsResolver")
+                        dnsResolver = o.optString("dnsResolver"),
+                        sdnsStyle = o.optString("sdnsStyle").ifEmpty { "1ft" },
+                        hcNs = o.optString("hcNs"),
+                        hcPub = o.optString("hcPub"),
+                        hcRes = o.optString("hcRes")
                     )
                 )
             }
@@ -127,13 +138,18 @@ object ConfigStore {
                     .put("nsDomain", c.nsDomain)
                     .put("pubKey", c.pubKey)
                     .put("dnsResolver", c.dnsResolver)
+                    .put("sdnsStyle", c.sdnsStyle)
+                    .put("hcNs", c.hcNs)
+                    .put("hcPub", c.hcPub)
+                    .put("hcRes", c.hcRes)
             )
         }
         java.io.File(ctx.filesDir, FILE).writeText(arr.toString())
     }
 
     fun modeLabel(c: UserConfig): String {
-        val sd = if (c.slowDns) " +SlowDNS" else ""
+        // Dua profil SlowDNS — 1 libdnstt: 1FTunnel (ns-*/nsx-*) & HTTP Custom (slow-*)
+        val sd = if (c.slowDns) (if (c.sdnsStyle == "hc") " +SlowDNS HC" else " +SlowDNS") else ""
         val netName = netDisplay(c.net)
         val tlsName = when {
             c.pbk.isNotEmpty() -> " Reality"
@@ -208,10 +224,14 @@ object ConfigStore {
         o.put("V2Fp", c.fp)
         o.put("V2Alpn", c.alpn)
         o.put("SsMethod", c.method)
+        // Dual profil SlowDNS, SATU libdnstt: profil aktif (1FTunnel atau
+        // HTTP Custom) menentukan NS/pubkey/resolver yang dikirim ke
+        // DnsttEngine — engine & jalur lama tidak diubah.
+        val useHcProfile = c.slowDns && c.sdnsStyle == "hc"
         o.put("SDNS", c.slowDns.toString())
-        o.put("SDNS_NS", c.nsDomain)
-        o.put("SDNS_PUB", c.pubKey)
-        o.put("SDNS_RES", c.dnsResolver)
+        o.put("SDNS_NS", if (useHcProfile) c.hcNs else c.nsDomain)
+        o.put("SDNS_PUB", if (useHcProfile) c.hcPub else c.pubKey)
+        o.put("SDNS_RES", if (useHcProfile) c.hcRes else c.dnsResolver)
         o.put("V2Pin", "")
         o.put("Custom", "false")
         return ServerEntry(o)

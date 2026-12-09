@@ -10,6 +10,14 @@ Gabungan gaya **1FTunnel** (config manual, payload/bug injek) dan **IDLVPN**
 - **Tunnel lengkap**: SSH (payload injek + proxy/bug), SSH SSL/SNI (TLS over
   payload), VMess, VLESS, Trojan, Shadowsocks — semua trafik Android
   dirouting lewat tun2socks [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel).
+- **Dual profil SlowDNS, satu libdnstt** (v66): pilih gaya **1FTunnel / VPN
+  Custom** (`ns-*`/`nsx-*`) atau **HTTP Custom** (`slow-*`, pubkey beda) di
+  satu config — keduanya jalan di libdnstt fork automode yang sama, SSH dan
+  Xray ikut profil aktif. Placeholder payload gaya HC: `[ua] [method]
+  [version] [hostname]` + placeholder lama.
+- **Jalur khusus gaya HTTP Custom** (v65): **SSH WS / SSH WSS** (WebSocket
+  upgrade → SSH) dan **SSH via VLESS/VMess/Trojan WS (+SSL)** — SSH menyambung
+  lewat SOCKS outbound Xray; jalur SlowDNS lama tidak disentuh.
 - **Config manual ala 1FTunnel** (v61): semua field kosong saat baru — host,
   port, user/UUID, password, SNI, payload, proxy IP:port diisi sendiri.
   Placeholder payload didukung: `[host] [port] [user] [pass] [proxy]
@@ -28,7 +36,8 @@ Gabungan gaya **1FTunnel** (config manual, payload/bug injek) dan **IDLVPN**
 
 Lihat [docs/CARA-PAKAI.txt](docs/CARA-PAKAI.txt) — instalasi, buat config
 manual, import link akun provider (contoh akun vmess WS-TLS/WS/gRPC/XHTTP),
-dan catatan versi.
+dan catatan versi. Mode baru: [docs/mode-hc-v65.md](docs/mode-hc-v65.md) dan
+[docs/mode-dual-sdns-v66.md](docs/mode-dual-sdns-v66.md).
 
 ## Build
 

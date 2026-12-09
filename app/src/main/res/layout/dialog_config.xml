@@ -251,77 +251,189 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Nameserver (NS domain)"
+                android:text="Gaya SlowDNS (satu libdnstt, dua profil)"
                 android:textSize="12sp"
-                android:textColor="#8A93A5"/>
+                android:textColor="#8A93A5"
+                android:paddingBottom="2dp"/>
 
-            <EditText
-                android:id="@+id/edCfgNsDomain"
+            <Spinner
+                android:id="@+id/spCfgSdnsStyle"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:background="#1A2029"
-                android:padding="10dp"
-                android:singleLine="true"
-                android:textSize="14sp"
-                android:layout_marginTop="4dp"
-                android:hint="misal: nsx-xxxx.klmpk.biz.id"/>
+                android:padding="8dp"
+                android:layout_marginTop="4dp"/>
 
+            <!-- Profil 1: 1FTunnel / VPN Custom (ns-* / nsx-*) -->
             <LinearLayout
+                android:id="@+id/boxSdns1ft"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:paddingTop="8dp">
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Nameserver 1FTunnel (ns-* / nsx-*)"
+                    android:textSize="12sp"
+                    android:textColor="#8A93A5"
+                    android:paddingTop="8dp"/>
+
+                <EditText
+                    android:id="@+id/edCfgNsDomain"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:background="#1A2029"
+                    android:padding="10dp"
+                    android:singleLine="true"
+                    android:textSize="14sp"
+                    android:layout_marginTop="4dp"
+                    android:hint="misal: nsx-xxxx.klmpk.biz.id"/>
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1.2"
-                    android:orientation="vertical">
+                    android:orientation="horizontal"
+                    android:paddingTop="8dp">
 
-                    <TextView
-                        android:layout_width="match_parent"
+                    <LinearLayout
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:text="Public Key"
-                        android:textSize="12sp"
-                        android:textColor="#8A93A5"/>
+                        android:layout_weight="1.2"
+                        android:orientation="vertical">
 
-                    <EditText
-                        android:id="@+id/edCfgPubKey"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:background="#1A2029"
-                        android:padding="10dp"
-                        android:singleLine="true"
-                        android:textSize="13sp"
-                        android:fontFamily="monospace"
-                        android:layout_marginTop="4dp"
-                        android:hint="64 hex dari autoscript"/>
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Public Key"
+                            android:textSize="12sp"
+                            android:textColor="#8A93A5"/>
+
+                        <EditText
+                            android:id="@+id/edCfgPubKey"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:background="#1A2029"
+                            android:padding="10dp"
+                            android:singleLine="true"
+                            android:textSize="13sp"
+                            android:fontFamily="monospace"
+                            android:layout_marginTop="4dp"
+                            android:hint="64 hex dari autoscript"/>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="DNS resolver"
+                            android:textSize="12sp"
+                            android:textColor="#8A93A5"/>
+
+                        <EditText
+                            android:id="@+id/edCfgResolver"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:background="#1A2029"
+                            android:padding="10dp"
+                            android:singleLine="true"
+                            android:textSize="14sp"
+                            android:layout_marginTop="4dp"
+                            android:hint="kosong = AUTO"/>
+                    </LinearLayout>
                 </LinearLayout>
+            </LinearLayout>
+
+            <!-- Profil 2: HTTP Custom (slow-*, public key beda dari 1FT) -->
+            <LinearLayout
+                android:id="@+id/boxSdnsHc"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Host NS HTTP Custom (domain slow-*)"
+                    android:textSize="12sp"
+                    android:textColor="#8A93A5"
+                    android:paddingTop="8dp"/>
+
+                <EditText
+                    android:id="@+id/edCfgHcNs"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:background="#1A2029"
+                    android:padding="10dp"
+                    android:singleLine="true"
+                    android:textSize="14sp"
+                    android:layout_marginTop="4dp"
+                    android:hint="misal: slow-xxxx.klmpk.biz.id"/>
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:layout_marginStart="10dp"
-                    android:orientation="vertical">
+                    android:orientation="horizontal"
+                    android:paddingTop="8dp">
 
-                    <TextView
-                        android:layout_width="match_parent"
+                    <LinearLayout
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:text="DNS resolver"
-                        android:textSize="12sp"
-                        android:textColor="#8A93A5"/>
+                        android:layout_weight="1.2"
+                        android:orientation="vertical">
 
-                    <EditText
-                        android:id="@+id/edCfgResolver"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:background="#1A2029"
-                        android:padding="10dp"
-                        android:singleLine="true"
-                        android:textSize="14sp"
-                        android:layout_marginTop="4dp"
-                        android:hint="kosong = AUTO"/>
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Public Key HC"
+                            android:textSize="12sp"
+                            android:textColor="#8A93A5"/>
+
+                        <EditText
+                            android:id="@+id/edCfgHcPub"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:background="#1A2029"
+                            android:padding="10dp"
+                            android:singleLine="true"
+                            android:textSize="13sp"
+                            android:fontFamily="monospace"
+                            android:layout_marginTop="4dp"
+                            android:hint="64 hex blok HC (beda dari 1FT!)"/>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Resolver HC"
+                            android:textSize="12sp"
+                            android:textColor="#8A93A5"/>
+
+                        <EditText
+                            android:id="@+id/edCfgHcRes"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:background="#1A2029"
+                            android:padding="10dp"
+                            android:singleLine="true"
+                            android:textSize="14sp"
+                            android:layout_marginTop="4dp"
+                            android:hint="kosong = AUTO/operator"/>
+                    </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
@@ -359,7 +471,7 @@
                 android:textSize="13sp"
                 android:fontFamily="monospace"
                 android:layout_marginTop="4dp"
-                android:hint="GET / HTTP/1.1[crlf]Host: bug.com[crlf][crlf]"/>
+                android:hint="[method] / HTTP/1.1[crlf]Host: bug.com[crlf]User-Agent: [ua][crlf][crlf]"/>
 
             <LinearLayout
                 android:layout_width="match_parent"
