@@ -19,15 +19,25 @@ import java.util.concurrent.atomic.AtomicReference
  * Semua koneksi TCP yang diterima di 127.0.0.1:PORT diteruskan lewat
  * tunnel DNS (UDP 53 ke resolver) ke dnstt-server di VPS.
  *
+ * v70 — PERBAIKAN DARI LOG LAPANGAN (22:04 HP user):
+ *   - Kandidat direct rusak: DNS64 carrier mensintesis IPv6 (64:ff9b::…)
+ *     lalu kode menempel ":53" tanpa kurung → dnstt "too many colons",
+ *     kandidat langsung mati tanpa diuji. Sekarang: semua IP server
+ *     dicoba (IPv4 dulu), literal IPv6 dibungkus kurung [..]:53.
+ *   - 12 detik terlalu pendek untuk rekursi seluler (RTT DNS + Cloudflare
+ *     → VPS) — kandidat carrier & 8.8.8.8 timeout sebelum handshake
+ *     selesai. Naik ke 22 detik (mirip AUTO HC ~30 detik).
+ *   - Fallback baru anti-blokir carrier: DoH (query tunnel diangkut via
+ *     HTTPS, tidak bisa di-shaping/hijack UDP 53). Terverifikasi di
+ *     sandbox: DoH Cloudflare, DoH Google, DoT → banner SSH ✓.
+ *
  * v69 — KALIBRASI ALA HTTP CUSTOM (hasil bedah hcdump + simulasi):
  * HC sebelum konek menguji beberapa kandidat lalu memilih yang tercepat
  * ("SlowDNS automatic session") dan meng-cache hasilnya. Kami meniru pola
  * itu dengan skala kecil:
- *   1. Kandidat resolver: resolver manual (kalau diisi) → DNS carrier
- *      (AUTO) → DIRECT ke IP server:53 (cara "direct ke IP server" pada
- *      blok VPN Custom/HC — penting karena domain NS sering TIDAK
- *      terdelegasi ke rekursi publik, terbukti via dig: NXDOMAIN) →
- *      8.8.8.8 sebagai joran terakhir.
+ *   1. Kandidat resolver: manual → DNS carrier (2 server) → DIRECT ke
+ *      IP server:53 (semua IP, v4 dulu) → 8.8.8.8 → DoH Cloudflare →
+ *      DoH Google.
  *   2. Per kandidat, 4 record type (1F/AAAA/NULL/TXT) diuji BERSAMAAN
  *      (race di port 7505-7508) — yang pertama membalas menang; sisanya
  *      dimatikan. Menang → diluncurkan ulang di port utama 7505.
@@ -57,8 +67,8 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
         // Urutan record type = urutan UI 1FTunnel (1F / AAAA / NULL / TXT).
         private val TYPES = listOf("1F", "AAAA", "NULL", "TXT")
-        private const val PROBE_MS = 12000L
-        private const val RACE_MS = 12000L
+        private const val PROBE_MS = 22000L
+        private const val RACE_MS = 22000L
         private const val RESTART_MAX = 5
 
         private val LOG_KEYWORDS = listOf(
@@ -67,8 +77,8 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         )
     }
 
-    /** Satu kandidat resolver untuk kalibrasi. */
-    private data class Cand(val label: String, val addr: String)
+    /** Satu kandidat resolver untuk kalibrasi. mode = "udp" atau "doh". */
+    private data class Cand(val label: String, val addr: String, val mode: String = "udp")
 
     private var process: Process? = null
     private var chosenType: String = ""
@@ -104,9 +114,9 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         val cached = readCache(ns)
         if (cached != null) {
             LogBus.post("SlowDNS pakai kalibrasi tersimpan: ${cached.first.label} + type ${cached.second}")
-            val p = launch(bin.absolutePath, cached.first.addr, ns, pub, cached.second, PORT)
+            val p = launch(bin.absolutePath, cached.first.addr, cached.first.mode, ns, pub, cached.second, PORT)
             if (p != null && probe(p, PORT)) {
-                adopt(p, bin.absolutePath, cached.first.addr, ns, pub, cached.second)
+                adopt(p, bin.absolutePath, cached.first, ns, pub, cached.second)
                 return true
             }
             kill(p ?: return false)
@@ -119,7 +129,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         // 2) Kalibrasi penuh: sweep kandidat resolver, race 4 type per kandidat.
         for (cand in cands) {
             LogBus.post("Kalibrasi ${cand.label}: menguji 4 record type bersamaan…")
-            val win = raceCandidate(bin.absolutePath, cand.addr, ns, pub)
+            val win = raceCandidate(bin.absolutePath, cand, ns, pub)
             if (win == null) {
                 LogBus.post("Kalibrasi ${cand.label}: tidak ada type yang dibalas server — kandidat berikutnya")
                 killStale()
@@ -127,11 +137,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 continue
             }
             LogBus.post("Pemenang sementara: ${cand.label} + type $win — finalisasi di port $PORT…")
-            chosenResolver = cand.addr
             chosenType = win
-            val p = launch(bin.absolutePath, cand.addr, ns, pub, win, PORT) ?: continue
+            val p = launch(bin.absolutePath, cand.addr, cand.mode, ns, pub, win, PORT) ?: continue
             if (probe(p, PORT)) {
-                adopt(p, bin.absolutePath, cand.addr, ns, pub, win)
+                adopt(p, bin.absolutePath, cand, ns, pub, win)
                 writeCache(ns, cand, win)
                 return true
             }
@@ -148,18 +157,20 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     }
 
     private fun adopt(
-        p: Process, binPath: String, res: String, ns: String, pub: String, type: String
+        p: Process, binPath: String, cand: Cand, ns: String, pub: String, type: String
     ) {
-        chosenResolver = res
         chosenType = type
+        // SshEngine.dnsDirect memakai chosenResolver untuk relay DNS — hanya
+        // alamat UDP yang valid di situ; URL DoH akan merusak parse host:port.
+        if (cand.mode == "udp") chosenResolver = cand.addr
         process = p
         ready = true
-        watch(p, binPath, res, ns, pub, type)
-        LogBus.post("SlowDNS AKTIF ✓ resolver ${chosenResolver} + type $type — " +
+        watch(p, binPath, cand, ns, pub, type)
+        LogBus.post("SlowDNS AKTIF ✓ ${cand.label} + type $type — " +
             "tunnel TCP 127.0.0.1:$PORT ↔ NS $ns")
     }
 
-    // ---------- Kandidat resolver (ala HC: carrier, direct, publik) ----------
+    // ---------- Kandidat resolver (ala HC: carrier, direct, publik, DoH) ----------
 
     private fun resolverCandidates(): List<Cand> {
         val list = mutableListOf<Cand>()
@@ -168,54 +179,66 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             val a = if (r.contains(":")) r else "$r:53"
             list.add(Cand("manual $a", a))
         } else {
-            carrierDns()?.let { list.add(Cand("carrier $it", it)) }
+            carrierDns().forEach { list.add(Cand("carrier $it", it)) }
         }
         // DIRECT ke IP server:53 — blok akun menyebutnya "direct ke IP server"
         // (VPN Custom) dan HC AUTO memakai jalur yang sama. Query tunnel dikirim
         // PERSIS ke dnstt-server VPS tanpa rekursi — berfungsi walau domain NS
-        // tidak terdelegasi ke DNS publik.
-        directServerAddr()?.let { list.add(Cand("direct $it", it)) }
+        // tidak terdelegasi ke DNS publik. Semua IP dicoba (IPv4 dulu); literal
+        // IPv6 WAJIB dibungkus kurung — tanpa itu dnstt error "too many colons"
+        // (kejadian di HP dengan DNS64 carrier: 64:ff9b::…).
+        directServerAddr().forEach { list.add(Cand("direct $it", it)) }
         list.add(Cand("publik 8.8.8.8", FALLBACK_RESOLVER))
+        // DoH: query tunnel diangkut lewat HTTPS — kebal hijack/shaping UDP 53.
+        list.add(Cand("doh cloudflare", "https://cloudflare-dns.com/dns-query", "doh"))
+        list.add(Cand("doh google", "https://8.8.8.8/dns-query", "doh"))
         return list.distinctBy { it.addr }
     }
 
-    private fun carrierDns(): String? {
+    private fun carrierDns(): List<String> {
         return try {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            var found: String? = null
+            val found = mutableListOf<String>()
             for (n in cm.allNetworks) {
                 val lp: LinkProperties = cm.getLinkProperties(n) ?: continue
-                val dns = lp.dnsServers.firstOrNull() ?: continue
-                val host = dns.hostAddress ?: continue
-                if (host.startsWith("127.") || host.startsWith("10.0.2.")) continue
-                found = if (host.contains(":")) "[$host]:53" else "$host:53"
-                break
+                for (dns in lp.dnsServers) {
+                    val host = dns.hostAddress ?: continue
+                    if (host.startsWith("127.") || host.startsWith("10.0.2.")) continue
+                    val a = if (host.contains(":")) "[$host]:53" else "$host:53"
+                    if (a !in found) found.add(a)
+                    if (found.size >= 2) return found
+                }
             }
             found
         } catch (_: Throwable) {
-            null
+            emptyList()
         }
     }
 
-    private fun directServerAddr(): String? {
+    private fun directServerAddr(): List<String> {
         return try {
             val h = entry.serverIP.trim()
-            if (h.isEmpty()) null
+            if (h.isEmpty()) emptyList()
             else {
-                val ip = java.net.InetAddress.getByName(h).hostAddress
-                if (ip.isNullOrEmpty()) null else "$ip:53"
+                val addrs = java.net.InetAddress.getAllByName(h)
+                // IPv4 dulu (jalur paling langsung), IPv6/NAT64 belakangan.
+                val v4 = addrs.filter { it.address.size == 4 }
+                    .mapNotNull { it.hostAddress?.let { x -> "$x:53" } }
+                val v6 = addrs.filter { it.address.size == 16 }
+                    .mapNotNull { it.hostAddress?.let { x -> "[$x]:53" } }
+                v4 + v6
             }
         } catch (_: Throwable) {
-            null
+            emptyList()
         }
     }
 
     // ---------- Kalibrasi: race 4 record type pada port 7505..7508 ----------
 
-    private fun raceCandidate(binPath: String, res: String, ns: String, pub: String): String? {
+    private fun raceCandidate(binPath: String, cand: Cand, ns: String, pub: String): String? {
         val winner = AtomicReference<String?>(null)
         val procs = TYPES.mapIndexed { i, t ->
-            val p = launch(binPath, res, ns, pub, t, PORT + i) ?: return@mapIndexed null
+            val p = launch(binPath, cand.addr, cand.mode, ns, pub, t, PORT + i) ?: return@mapIndexed null
             Thread {
                 if (probe(p, PORT + i)) winner.compareAndSet(null, t)
             }.also { it.start() }
@@ -236,11 +259,13 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         return w
     }
 
-    private fun launch(binPath: String, res: String, ns: String, pub: String, type: String, port: Int): Process? {
+    private fun launch(
+        binPath: String, res: String, mode: String, ns: String, pub: String, type: String, port: Int
+    ): Process? {
+        val transport: List<String> = if (mode == "doh") listOf("-doh", res) else listOf("-udp", res)
         val pr = try {
             ProcessBuilder(
-                binPath,
-                "-udp", res,
+                binPath, *transport.toTypedArray(),
                 "-pubkey", pub,
                 "-type", type,
                 ns,
@@ -272,17 +297,20 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
     private fun readCache(ns: String): Pair<Cand, String>? {
         val v = prefs().getString(cacheKey(ns), null) ?: return null
-        // format: resolver|type
-        val i = v.lastIndexOf('|')
-        if (i <= 0) return null
-        val res = v.substring(0, i)
-        val type = v.substring(i + 1)
+        // format baru: mode|resolver|type (doh|https://…|TXT); lama: resolver|type → udp
+        val parts = v.split('|')
+        val (mode, res, type) = when {
+            parts.size >= 3 && (parts[0] == "udp" || parts[0] == "doh") ->
+                Triple(parts[0], v.substring(v.indexOf('|') + 1, v.lastIndexOf('|')), parts.last())
+            parts.size == 2 -> Triple("udp", parts[0], parts[1])
+            else -> return null
+        }
         if (type !in TYPES || res.isEmpty()) return null
-        return Pair(Cand("cache $res", res), type)
+        return Pair(Cand("cache $res", res, mode), type)
     }
 
     private fun writeCache(ns: String, cand: Cand, type: String) {
-        prefs().edit().putString(cacheKey(ns), "${cand.addr}|$type").apply()
+        prefs().edit().putString(cacheKey(ns), "${cand.mode}|${cand.addr}|$type").apply()
         LogBus.post("Kalibrasi tersimpan untuk $ns (konek berikutnya lebih cepat)")
     }
 
@@ -334,7 +362,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         return try {
             Socket().use { s ->
                 s.connect(InetSocketAddress("127.0.0.1", port), 3000)
-                s.soTimeout = 8000
+                s.soTimeout = 10000
                 val input = s.getInputStream()
                 // 1) tunggu banner (sshd kirim banner tanpa diminta)
                 var ok = readSomething(input)
@@ -370,7 +398,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
      * di-reset hanya kalau proses stabil ≥15 detik — kalau mati-mati terus,
      * berhenti dengan pesan jelas (bukan loop tanpa ujung).
      */
-    private fun watch(p: Process, binPath: String, res: String, ns: String, pub: String, type: String) {
+    private fun watch(p: Process, binPath: String, cand: Cand, ns: String, pub: String, type: String) {
         Thread {
             var attempt = 0
             var cur = p
@@ -392,7 +420,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 LogBus.post("SlowDNS engine keluar (exit ${exitOf(cur)}) — reconnect #$attempt…")
                 dumpTail("exit")
                 awaitGone(cur)
-                val np = launch(binPath, res, ns, pub, type, PORT) ?: continue
+                val np = launch(binPath, cand.addr, cand.mode, ns, pub, type, PORT) ?: continue
                 cur = np
                 launchedAt = System.currentTimeMillis()
                 if (portListening(PORT)) {
