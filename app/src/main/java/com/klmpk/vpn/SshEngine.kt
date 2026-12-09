@@ -432,9 +432,18 @@ class SshEngine(
             // hilang). rawPin pra-TLS sudah dibuang di wrapTls.
             // Mode SSH WS/WSS: WebSocketSocket menyediakan stream decode
             // frame-nya sendiri.
-            override fun getInputStream(socket: Socket): InputStream =
-                if (socket is WebSocketSocket) socket.getInputStream()
-                else (rawPin ?: socket.getInputStream())
+            override fun getInputStream(socket: Socket): InputStream {
+                val base: InputStream =
+                    if (socket is WebSocketSocket) socket.getInputStream()
+                    else (rawPin ?: socket.getInputStream())
+                // v68: selipkan pembaca banner SSH server ("SSH-2.0-…")
+                // secara transparan — banner langsung tampil di log untuk
+                // semua mode (langsung, SSL, WS/WSS, SlowDNS), seperti app
+                // inject pada umumnya.
+                return if (bannerShown.compareAndSet(false, true))
+                    BannerPeekInputStream(base) { b -> LogBus.post("Banner server: $b") }
+                else base
+            }
 
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
         }
@@ -882,7 +891,7 @@ class SshEngine(
                 // bug benar-benar menutup koneksi, TLS/SSH gagal beberapa
                 // detik kemudian dengan pesan yang jelas.
                 if (entry.isSSL) {
-                    LogBus.post("Bukan 2xx — lanjut handshake SSH tetap (di dalam TLS; 4xx dari front/CDN tidak menggagalkan koneksi ala HC)")
+                    LogBus.post("Bukan 2xx — lanjut handshake SSH tetap (di dalam TLS; 4xx dari front/CDN tidak menghentikan koneksi ala HC)")
                 } else {
                     LogBus.post("Bukan 2xx — lanjut handshake SSH tetap…")
                 }
@@ -894,6 +903,53 @@ class SshEngine(
             }
         }
         rawPin = pin
+    }
+
+    // v68: banner SSH server ditangkap sekali per sesi dan ditampilkan di
+    // log — transparan bagi JSch, semua mode.
+    private val bannerShown = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * InputStream transparan yang menangkap baris pertama yang diawali
+     * "SSH-" (banner versi server, mis. "SSH-2.0-OpenSSH_8.9p1") lalu
+     * menampilkannya di log. Semua byte tetap diteruskan utuh — JSch tidak
+     * merasakan wrapper ini. Berhenti mencari setelah banner ditemukan atau
+     * >512 byte tanpa baris "SSH-" (mis. ada sisa byte HTTP di depan).
+     */
+    private class BannerPeekInputStream(
+        src: InputStream,
+        private val onBanner: (String) -> Unit
+    ) : java.io.FilterInputStream(src) {
+
+        private val cap = java.io.ByteArrayOutputStream(256)
+        private var peeking = true
+
+        override fun read(): Int {
+            val b = super.read()
+            if (peeking && b >= 0) feed(b.toByte())
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (peeking && n > 0) for (i in 0 until n) feed(b[off + i])
+            return n
+        }
+
+        private fun feed(byte: Byte) {
+            cap.write(byte.toInt())
+            val buf = cap.toByteArray()
+            if (buf.isNotEmpty() && buf[buf.size - 1] == 10.toByte()) {
+                val line = String(buf, Charsets.ISO_8859_1).trim()
+                cap.reset()
+                if (line.startsWith("SSH-")) {
+                    peeking = false
+                    onBanner(line.take(80))
+                }
+                return
+            }
+            if (cap.size() > 512) peeking = false
+        }
     }
 
     private fun wrapTls(raw: Socket): Socket {

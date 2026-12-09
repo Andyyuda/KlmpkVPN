@@ -21,6 +21,15 @@ Gabungan gaya **1FTunnel** (config manual, payload/bug injek) dan **IDLVPN**
   TLS packet header"), fallback otomatis ke urutan lama. Mode WS mengirim
   ulang upgrade sekali kalau respons pertama bukan 101 — pola "403 lalu
   101" ala HC. Lihat [docs/mode-ssl-hc-v67.md](docs/mode-ssl-hc-v67.md).
+- **Ping lewat tunnel + banner server + log berwarna** (v68): auto-ping &
+  "PING SEKARANG" memakai SOCKS5 CONNECT lewat tunnel (target 1.1.1.1:53)
+  — tidak lagi timeout palsu saat VPN aktif (socket lama masuk TUN lalu
+  dihubungkan dari VPS ke server sendiri, sering ditolak firewall);
+  auto-ping hanya menulis log saat status berubah (anti-banjir). Banner
+  SSH server (`SSH-2.0-…`) kini tampil di log semua mode (peek transparan,
+  JSch tidak berubah). Baris log diwarnai: merah gagal/error, kuning
+  peringatan, hijau sukses/banner/ping. Lihat
+  [docs/ping-banner-v68.md](docs/ping-banner-v68.md).
 - **Jalur khusus gaya HTTP Custom** (v65): **SSH WS / SSH WSS** (WebSocket
   upgrade → SSH) dan **SSH via VLESS/VMess/Trojan WS (+SSL)** — SSH menyambung
   lewat SOCKS outbound Xray; jalur SlowDNS lama tidak disentuh.

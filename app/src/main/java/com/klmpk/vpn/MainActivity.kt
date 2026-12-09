@@ -8,6 +8,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -191,10 +195,11 @@ class MainActivity : Activity() {
 
         loadConfigs()
 
-        txtLog.text = LogBus.snapshot()
+        appendLogSnapshot()
         LogBus.listener = { line ->
             runOnUiThread {
-                txtLog.append(line + "\n")
+                txtLog.append(styledLogLine(line))
+                txtLog.append("\n")
                 scLog.fullScroll(View.FOCUS_DOWN)
             }
         }
@@ -894,6 +899,42 @@ class MainActivity : Activity() {
      * Ping manual sekali langsung ke server config terpilih (bisa sebelum
      * tunnel aktif) — SSH/SSL/Xray → TCP host:port, SlowDNS → NS:53.
      */
+    /**
+     * v68: warna baris log per jenis — merah = gagal/error/timeout, kuning =
+     * peringatan (fallback, respons non-2xx, menolak), hijau = sukses
+     * (banner, 101, AKTIF, ping ms, kembali normal), sisanya ikut warna
+     * TextView. Cek kuning dulu supaya baris campuran (mis. "Urutan HC
+     * gagal … fallback") dianggap peringatan, bukan error.
+     */
+    private fun styledLogLine(line: String): CharSequence {
+        val span = SpannableString(line)
+        val color: Int = when {
+            Regex("Bukan 2xx|fallback|menolak|ditolak|bermasalah|percobaan").containsMatchIn(line) ->
+                0xFFFFC46B.toInt()
+            Regex("gagal|Gagal|error|Error|Exception|timeout|ditutup|dihentikan|tidak valid").containsMatchIn(line) ->
+                0xFFFF6B6B.toInt()
+            Regex("Banner server|101|AKTIF|SOCKS5 lokal|siap|kembali normal|\\d+ ms|✓").containsMatchIn(line) ->
+                0xFF69F0AE.toInt()
+            else -> 0
+        }
+        if (color != 0)
+            span.setSpan(
+                ForegroundColorSpan(color), 0, span.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        return span
+    }
+
+    /** Pulihkan isi log lama (snapshot) dengan warna yang sama. */
+    private fun appendLogSnapshot() {
+        val sb = SpannableStringBuilder()
+        for (line in LogBus.snapshot().split("\n")) {
+            sb.append(styledLogLine(line))
+            sb.append("\n")
+        }
+        txtLog.text = sb
+    }
+
     private fun pingNow() {
         val c = configs.getOrNull(selectedIndex)
         if (c == null) {
@@ -907,19 +948,27 @@ class MainActivity : Activity() {
         }
         val target = if (entry.sdns) entry.sdnsNs.ifEmpty { entry.serverIP } else entry.serverIP
         val port = if (entry.sdns) 53 else entry.connectPort
-        LogBus.post("Ping manual $target:$port …")
+        // VPN berjalan (bukan SlowDNS) → ping lewat tunnel (SOCKS lokal),
+        // bukan TCP langsung yang sering timeout padahal trafik jalan.
+        val viaTunnel = TunnelService.isRunning && !entry.sdns
+        LogBus.post(
+            if (viaTunnel) "Ping manual lewat tunnel (SOCKS ${TunnelService.SOCKS_PORT})…"
+            else "Ping manual $target:$port …"
+        )
         btnPingNow.isEnabled = false
         Thread {
-            val ms = pingTcpNow(target, port)
+            val ms = if (viaTunnel) TunnelPing.viaSocks(TunnelService.SOCKS_PORT)
+            else pingTcpNow(target, port)
+            val label = if (viaTunnel) "Tunnel" else "$target:$port"
             runOnUiThread {
                 btnPingNow.isEnabled = true
                 if (ms >= 0) {
                     manualPingMs = ms
                     if (!TunnelService.isRunning) txtPing.text = "$ms ms"
-                    LogBus.post("Ping $target:$port: $ms ms")
+                    LogBus.post("Ping $label: $ms ms")
                 } else {
-                    LogBus.post("Ping $target:$port: gagal (timeout 4s)")
-                    Toast.makeText(this, "Ping gagal — server tidak merespon", Toast.LENGTH_SHORT).show()
+                    LogBus.post("Ping $label: gagal (timeout 4s)")
+                    Toast.makeText(this, "Ping gagal — jalur tidak merespon", Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()

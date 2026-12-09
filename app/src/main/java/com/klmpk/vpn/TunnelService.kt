@@ -415,15 +415,23 @@ class TunnelService : VpnService() {
     /**
      * Ping tiap 5 detik selama tunnel aktif (ala 1FTunnel), boleh dimatikan
      * dari ceklist. SlowDNS aktif → RTT query DNS UDP ke resolver dnstt —
-     * jalur yang benar-benar ditunggangi tunnel (bukan TCP ke NS domain
-     * yang sering tidak punya A record, bikin ping selalu kosong). Mode
-     * lain → TCP server:port.
+     * jalur yang benar-benar ditunggangi tunnel. Mode lain → **SOCKS5
+     * CONNECT lewat tunnel** (v68): socket ping dikirim ke SOCKS lokal
+     * (SSH -D 1081 / inbound Xray) dengan target 1.1.1.1:53, jadi mengukur
+     * jalur penuh HP → front → VPS → keluar. Ping TCP langsung ke
+     * server:port lama sering timeout padahal trafik jalan — socketnya
+     * masuk ke TUN VPN lalu dihubungkan dari VPS ke server sendiri
+     * (hairpin), yang sering ditolak firewall. Selain itu, v68 mencatat
+     * ke log **hanya saat status ping berubah** (ok↔gagal) — tidak lagi
+     * membanjiri log tiap 5 detik; angka terbaru tetap hidup di kotak PING.
      */
     private fun startAutoPing(entry: ServerEntry) {
         val d = dnsttEngine
         val dnsPing = entry.sdns && d?.ready == true && d.resolverAddr.isNotBlank()
         val dnsHost = entry.sdnsNs.ifEmpty { entry.serverIP }
         Thread {
+            var lastOk = false
+            var firstRun = true
             while (isRunning) {
                 try {
                     Thread.sleep(PING_INTERVAL_MS)
@@ -434,36 +442,35 @@ class TunnelService : VpnService() {
                 val ms = if (dnsPing && d != null) {
                     pingDnsRtt(d.resolverAddr, dnsHost)
                 } else {
-                    pingTcp(entry.serverIP, entry.connectPort)
+                    TunnelPing.viaSocks(SOCKS_PORT)
                 }
-                if (ms >= 0) {
+                val ok = ms >= 0
+                if (ok) {
                     lastPingMs = ms
                     pingSum += ms
                     pingCount++
                     pingAvgMs = pingSum / pingCount
-                    LogBus.post(
-                        if (dnsPing) "Ping SlowDNS (DNS RTT): $ms ms"
-                        else "Ping Server (TCP): $ms ms"
-                    )
                 } else {
                     lastPingMs = -1L
-                    LogBus.post(
-                        if (dnsPing) "Ping SlowDNS (DNS RTT): gagal (timeout 3s)"
-                        else "Ping Server (TCP): gagal (timeout 4s)"
-                    )
+                }
+                if (firstRun || ok != lastOk) {
+                    if (ok) {
+                        val kembali = if (!firstRun) " — kembali normal" else ""
+                        LogBus.post(
+                            if (dnsPing) "Ping SlowDNS (DNS RTT): $ms ms$kembali"
+                            else "Ping Tunnel (via SOCKS): $ms ms$kembali"
+                        )
+                    } else {
+                        LogBus.post(
+                            if (dnsPing) "Ping SlowDNS (DNS RTT): gagal (timeout 3s)"
+                            else "Ping Tunnel (via SOCKS): gagal (timeout) — jalur tunnel mungkin bermasalah"
+                        )
+                    }
+                    firstRun = false
+                    lastOk = ok
                 }
             }
         }.start()
-    }
-
-    private fun pingTcp(host: String, port: Int): Long = try {
-        val t0 = android.os.SystemClock.elapsedRealtime()
-        java.net.Socket().use {
-            it.connect(java.net.InetSocketAddress(host, port), 4000)
-        }
-        android.os.SystemClock.elapsedRealtime() - t0
-    } catch (_: Throwable) {
-        -1
     }
 
     /**
@@ -602,5 +609,67 @@ class TunnelService : VpnService() {
     override fun onDestroy() {
         if (serviceRef === this) serviceRef = null
         super.onDestroy()
+    }
+}
+
+/**
+ * Ping melalui tunnel (v68): SOCKS5 CONNECT ke 1.1.1.1:53 melalui SOCKS
+ * lokal (SSH -D / inbound Xray di 127.0.0.1:port) — target IPv4 literal,
+ * tanpa DNS. Dipakai auto-ping service dan "PING SEKARANG" saat VPN
+ * berjalan, supaya angka yang tampil adalah kesehatan jalur tunnel itu
+ * sendiri (bukan konektivitas langsung yang sering diblok/timeout).
+ * Return RTT ms, atau -1 bila gagal/timeout 4s.
+ */
+object TunnelPing {
+    fun viaSocks(socksPort: Int): Long = try {
+        java.net.Socket().use { s ->
+            s.soTimeout = 4000
+            s.tcpNoDelay = true
+            s.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 3000)
+            val out = s.getOutputStream()
+            val inp = s.getInputStream()
+            // Greeting: versi 5, tanpa auth.
+            out.write(byteArrayOf(0x05, 0x01, 0x00))
+            out.flush()
+            val g = ByteArray(2)
+            var p = 0
+            while (p < 2) {
+                val b = inp.read()
+                if (b < 0) throw java.io.EOFException("socks EOF")
+                g[p++] = b.toByte()
+            }
+            if (g[0] != 0x05.toByte() || g[1] != 0x00.toByte())
+                throw java.io.IOException("socks method ditolak")
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            // CONNECT 1.1.1.1:53 (IPv4 literal — tidak butuh DNS).
+            out.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x00, 0x35))
+            out.flush()
+            val rep = ByteArray(4)
+            p = 0
+            while (p < 4) {
+                val b = inp.read()
+                if (b < 0) throw java.io.EOFException("socks reply EOF")
+                rep[p++] = b.toByte()
+            }
+            if (rep[1] != 0x00.toByte())
+                throw java.io.IOException("socks rep ${rep[1]}")
+            val rest: Int = when (rep[3].toInt()) {
+                0x01 -> 4 + 2
+                0x04 -> 16 + 2
+                else -> {
+                    val l = inp.read()
+                    if (l < 0) throw java.io.EOFException("socks addr EOF")
+                    l + 2
+                }
+            }
+            var q = 0
+            while (q < rest) {
+                if (inp.read() < 0) throw java.io.EOFException("socks tail EOF")
+                q++
+            }
+            android.os.SystemClock.elapsedRealtime() - t0
+        }
+    } catch (_: Throwable) {
+        -1
     }
 }
