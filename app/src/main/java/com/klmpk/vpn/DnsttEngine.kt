@@ -19,6 +19,12 @@ import java.util.concurrent.atomic.AtomicReference
  * Semua koneksi TCP yang diterima di 127.0.0.1:PORT diteruskan lewat
  * tunnel DNS (UDP 53 ke resolver) ke dnstt-server di VPS.
  *
+ * v71 — type "1F" (label UI 1FTunnel) ternyata BUKAN nilai valid flag
+ * -type fork (validasi nama standar miekg: TXT/NULL/AAAA/CNAME dst.) →
+ * satu kontestan race mati instan "unsupported DNS record type" sejak
+ * v68 (di log v69 tersembunyi karena tak lolos filter keyword). Sekarang
+ * 4 type = nama standar, dan "unsupported" tampil di log.
+ *
  * v70 — PERBAIKAN DARI LOG LAPANGAN (22:04 HP user):
  *   - Kandidat direct rusak: DNS64 carrier mensintesis IPv6 (64:ff9b::…)
  *     lalu kode menempel ":53" tanpa kurung → dnstt "too many colons",
@@ -65,15 +71,19 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         @Volatile
         var chosenResolver: String? = null
 
-        // Urutan record type = urutan UI 1FTunnel (1F / AAAA / NULL / TXT).
-        private val TYPES = listOf("1F", "AAAA", "NULL", "TXT")
+        // Urutan record type: nama standar miekg/dns — flag -type fork
+        // memvalidasi via StringToType. "1F" (label UI 1FTunnel) BUKAN nama
+        // type valid → error "unsupported DNS record type", proses mati
+        // instan (log lapangan v69/v70); ganti dengan CNAME.
+        private val TYPES = listOf("TXT", "NULL", "AAAA", "CNAME")
         private const val PROBE_MS = 22000L
         private const val RACE_MS = 22000L
         private const val RESTART_MAX = 5
 
         private val LOG_KEYWORDS = listOf(
             "panic", "fatal", "error", "failed", "refused", "bind",
-            "exit", "lookup", "resolve", "mtu", "utls", "noise", "timeout"
+            "exit", "lookup", "resolve", "mtu", "utls", "noise", "timeout",
+            "unsupported"
         )
     }
 
