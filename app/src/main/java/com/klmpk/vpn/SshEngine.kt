@@ -426,14 +426,14 @@ class SshEngine(
         return object : SocketFactory {
             override fun createSocket(host: String, port: Int): Socket = buildTunnel()
 
-            // Untuk mode SSL, stream SSH dibaca langsung dari SSLSocket (negosiasi
-            // payload/proxy sudah selesai sebelum TLS). Mode SSH biasa memakai
-            // PushbackInputStream agar byte bug passthrough tidak hilang.
-            // Mode SSH WS/WSS: WebSocketSocket sudah menyediakan stream decode
-            // frame-nya sendiri — byte bug passthrough sudah ditelan decoder.
+            // Mode SSL: stream SSLSocket — atau rawPin dari payload yang
+            // dikirim DI DALAM TLS (urutan HC v67; byte SSH/HTTP yang
+            // terlanjur terbaca saat membaca respons payload tidak boleh
+            // hilang). rawPin pra-TLS sudah dibuang di wrapTls.
+            // Mode SSH WS/WSS: WebSocketSocket menyediakan stream decode
+            // frame-nya sendiri.
             override fun getInputStream(socket: Socket): InputStream =
                 if (socket is WebSocketSocket) socket.getInputStream()
-                else if (entry.isSSL) socket.getInputStream()
                 else (rawPin ?: socket.getInputStream())
 
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
@@ -478,6 +478,36 @@ class SshEngine(
         val payOn = entry.payload.isNotEmpty()
         val tHost = if (proxyOn) entry.proxyIP else entry.serverIP
         val tPort = if (proxyOn) entry.proxyPort.toIntOrNull() ?: entry.connectPort else entry.connectPort
+        // Mode SSL + payload (v67): ikuti urutan HC — TLS DULU (SNI), payload
+        // DI DALAM TLS, baru SSH. Payload polos sebelum TLS pada port 443 CDN
+        // (Cloudflare dll.) mematikan koneksi: front membalas 400 dan
+        // menutup, TLS wrap berikutnya gagal "Unable to parse TLS packet
+        // header" — persis laporan user. HC tidak pernah melakukan itu:
+        // di mode SSL-nya handshake TLS dulu (fingerprint browser), payload
+        // dikirim di dalam TLS. Urutan lama (payload → TLS) dipakai sebagai
+        // fallback kalau urutan HC gagal sebelum handshake SSH (mis. front
+        // ternyata bukan TLS sungguhan).
+        if (entry.isSSL && payOn) {
+            try {
+                LogBus.post(
+                    "Urutan HC: TCP $tHost:$tPort → TLS (SNI " +
+                        "${entry.sni.ifEmpty { entry.serverIP }}) → payload di dalam TLS…"
+                )
+                val t = Socket()
+                t.tcpNoDelay = true
+                t.connect(InetSocketAddress(tHost, tPort), 15000)
+                rawPin = null
+                val tls = wrapTls(t)
+                sendPayload(tls, tHost, tPort)
+                return if (entry.sshWs) wsHandshake(tls) else tls
+            } catch (t: Throwable) {
+                LogBus.post(
+                    "Urutan HC gagal (${t.message?.take(80)}) — fallback urutan " +
+                        "lama: payload dulu, TLS kemudian…"
+                )
+                rawPin = null
+            }
+        }
         val s = Socket()
         s.tcpNoDelay = true
         LogBus.post(
@@ -546,12 +576,11 @@ class SshEngine(
         val key = java.util.Base64.getEncoder().encodeToString(ByteArray(16).also {
             SecureRandom().nextBytes(it)
         })
-        // SSH SSL/WSS: stream SSLSocket (byte bug passthrough di mode SSL
-        // memang tidak dipakai — perilaku sama dengan mode SSH SSL lama).
-        // SSH WS: rawPin (PushbackInputStream) agar byte bug yang sudah
-        // terbaca tidak hilang dari stream WS.
-        val underIn: InputStream =
-            if (entry.isSSL) sock.getInputStream() else (rawPin ?: sock.getInputStream())
+        // Stream di bawah WS: rawPin bila ada (PushbackInputStream — byte
+        // yang terlanjur terbaca saat membaca respons payload tidak boleh
+        // hilang; di urutan HC v67 rawPin membungkus stream TLS), kalau
+        // tidak ada langsung stream socket.
+        val underIn: InputStream = rawPin ?: sock.getInputStream()
         val out = sock.getOutputStream()
         val req = buildString {
             append("GET $path HTTP/1.1\r\n")
@@ -563,14 +592,22 @@ class SshEngine(
             append("User-Agent: KLMPK/1.0\r\n\r\n")
         }
         LogBus.post("WebSocket Upgrade $path (Host: $host)…")
-        out.write(req.toByteArray(Charsets.ISO_8859_1))
-        out.flush()
-
-        sock.soTimeout = 10000
-        val head = readHttpHead(underIn)
-        sock.soTimeout = 0
-        val status = head.lineSequence().firstOrNull() ?: ""
-        LogBus.post("Respons WS: ${status.take(90)}")
+        // Gaya HC: front kadang menolak request pertama (403/400 dari probe
+        // atau payload bug) lalu MENERIMA upgrade berikutnya di koneksi yang
+        // sama — di log HC tampak "403, di bawahnya 101, jalan". Karena itu
+        // upgrade dikirim maksimal 2x sebelum menyerah.
+        var status = ""
+        for (coba in 1..2) {
+            out.write(req.toByteArray(Charsets.ISO_8859_1))
+            out.flush()
+            sock.soTimeout = 10000
+            val head = readHttpHead(underIn)
+            sock.soTimeout = 0
+            status = head.lineSequence().firstOrNull() ?: ""
+            LogBus.post("Respons WS: ${status.take(90)}")
+            if (Regex("HTTP/1\\.[01] 101").containsMatchIn(status)) break
+            if (coba == 1) LogBus.post("Bukan 101 — kirim ulang upgrade sekali lagi (gaya HC: 403 dulu lalu 101)…")
+        }
         if (!Regex("HTTP/1\\.[01] 101").containsMatchIn(status)) {
             throw IOException("WebSocket upgrade gagal: ${status.take(60)}")
         }
@@ -845,7 +882,7 @@ class SshEngine(
                 // bug benar-benar menutup koneksi, TLS/SSH gagal beberapa
                 // detik kemudian dengan pesan yang jelas.
                 if (entry.isSSL) {
-                    LogBus.post("Bukan 2xx — lanjut TLS tetap (400 = bug/CDN biasanya tidak meneruskan; untuk SSH SSL pakai mode SSH SSL/SNI + field SNI bug)")
+                    LogBus.post("Bukan 2xx — lanjut handshake SSH tetap (di dalam TLS; 4xx dari front/CDN tidak menggagalkan koneksi ala HC)")
                 } else {
                     LogBus.post("Bukan 2xx — lanjut handshake SSH tetap…")
                 }
@@ -853,7 +890,7 @@ class SshEngine(
         } else {
             if (n > 0) pin.unread(buf, 0, n)
             if (!allowPassthrough) {
-                LogBus.post("Bug tidak membalas HTTP head — lanjut handshake TLS langsung…")
+                LogBus.post("Front tidak membalas HTTP head — lanjut handshake SSH langsung…")
             }
         }
         rawPin = pin
@@ -878,6 +915,11 @@ class SshEngine(
         } catch (_: Throwable) {
         }
         LogBus.post("TLS wrap ke ${entry.serverIP}:${entry.connectPort} (SNI: $sniHost)…")
+        // rawPin dari urutan payload-polos adalah stream PRA-TLS — setelah
+        // handshake berhasil, stream TLS yang baru dipakai, jadi buang agar
+        // byte basi tidak bocor ke sesi (urutan HC mengisi rawPin lagi
+        // SETELAH wrap ini, dari stream TLS itu sendiri).
+        rawPin = null
         tls.startHandshake()
         return tls
     }

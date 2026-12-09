@@ -15,6 +15,12 @@ Gabungan gaya **1FTunnel** (config manual, payload/bug injek) dan **IDLVPN**
   satu config — keduanya jalan di libdnstt fork automode yang sama, SSH dan
   Xray ikut profil aktif. Placeholder payload gaya HC: `[ua] [method]
   [version] [hostname]` + placeholder lama.
+- **Urutan HC di mode SSL + upgrade anti-gagal** (v67): SSH SSL/SNI kini
+  TLS dulu → payload **di dalam TLS** (ala HTTP Custom; payload polos
+  sebelum TLS mematikan koneksi di port 443 CDN → 400 + "Unable to parse
+  TLS packet header"), fallback otomatis ke urutan lama. Mode WS mengirim
+  ulang upgrade sekali kalau respons pertama bukan 101 — pola "403 lalu
+  101" ala HC. Lihat [docs/mode-ssl-hc-v67.md](docs/mode-ssl-hc-v67.md).
 - **Jalur khusus gaya HTTP Custom** (v65): **SSH WS / SSH WSS** (WebSocket
   upgrade → SSH) dan **SSH via VLESS/VMess/Trojan WS (+SSL)** — SSH menyambung
   lewat SOCKS outbound Xray; jalur SlowDNS lama tidak disentuh.
