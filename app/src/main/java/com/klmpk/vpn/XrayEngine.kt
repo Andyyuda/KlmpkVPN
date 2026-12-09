@@ -131,13 +131,18 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         val stream = "{$securityPart,\n        $transportPart}"
 
         val flowPart = if (entry.v2Flow.isNotEmpty()) """, "flow": "${entry.v2Flow}"""" else ""
-        val outbound = when (entry.proto) {
+        // Jalur khusus HC "SSH via Xray": proto SSH dibawa lewat outbound
+        // Xray — protokolnya dari field XProto, kredensialnya dari XUser
+        // (kosong = pakai username SSH). Mode Xray biasa tidak berubah.
+        val effProto = if (entry.proto == "ssh") entry.xProto else entry.proto
+        val effUser = if (entry.proto == "ssh" && entry.xUser.isNotEmpty()) entry.xUser else entry.user
+        val outbound = when (effProto) {
             "vless" -> """
     {
       "tag": "proxy",
       "protocol": "vless",
       "settings": {"vnext": [{"address": "${addr}", "port": ${port},
-        "users": [{"id": "${entry.user}", "encryption": "none"$flowPart, "email": "klmpk"}]}]},
+        "users": [{"id": "${effUser}", "encryption": "none"$flowPart, "email": "klmpk"}]}]},
       "streamSettings": $stream
     }
 """.trimEnd()
@@ -146,7 +151,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
       "tag": "proxy",
       "protocol": "trojan",
       "settings": {"servers": [{"address": "${addr}", "port": ${port},
-        "password": "${entry.user}"}]},
+        "password": "${effUser}"}]},
       "streamSettings": $stream
     }
 """.trimEnd()
@@ -155,7 +160,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
       "tag": "proxy",
       "protocol": "shadowsocks",
       "settings": {"servers": [{"address": "${addr}", "port": ${port},
-        "method": "${entry.ssMethod}", "password": "${entry.user}"}]},
+        "method": "${entry.ssMethod}", "password": "${effUser}"}]},
       "streamSettings": $stream
     }
 """.trimEnd()
@@ -164,7 +169,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
       "tag": "proxy",
       "protocol": "vmess",
       "settings": {"vnext": [{"address": "${addr}", "port": ${port},
-        "users": [{"id": "${entry.user}", "alterId": ${entry.v2Aid}, "security": "auto", "email": "klmpk"}]}]},
+        "users": [{"id": "${effUser}", "alterId": ${entry.v2Aid}, "security": "auto", "email": "klmpk"}]}]},
       "streamSettings": $stream
     }
 """.trimEnd()

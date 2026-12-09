@@ -33,6 +33,13 @@ class ServerEntry(raw: JSONObject) {
     val sdnsNs: String = raw.optString("SDNS_NS")
     val sdnsPub: String = raw.optString("SDNS_PUB")
     val sdnsRes: String = raw.optString("SDNS_RES")
+    // Jalur khusus gaya HTTP Custom (mode baru, TIDAK menyentuh jalur SlowDNS):
+    // - sshWs  : SSH dijalankan di atas WebSocket (isSSL=true → WSS = TLS dulu)
+    // - viaXray: SSH menyambung lewat SOCKS outbound Xray (VLESS/VMess/Trojan/SS)
+    val sshWs: Boolean = raw.optString("SshWs") == "true"
+    val viaXray: Boolean = raw.optString("ViaXray") == "true"
+    val xProto: String = raw.optString("XProto").ifEmpty { "vless" }.lowercase()
+    val xUser: String = raw.optString("XUser") // UUID/password Xray; kosong = pakai user SSH
     val isSSL: Boolean = raw.optString("isSSL") == "true"
     val custom: Boolean = raw.optString("Custom") == "true"
 
@@ -40,8 +47,20 @@ class ServerEntry(raw: JSONObject) {
         get() = !custom && serverIP.isNotEmpty() && serverPort.isNotEmpty()
 
     val modeLabel: String
-        get() = when (proto) {
-            "vmess", "vless", "trojan", "ss" -> {
+        get() = when {
+            viaXray -> {
+                val netName = ConfigStore.netDisplay(v2Net)
+                val tlsName = if (v2TLS) " SSL" else ""
+                val protoName = when (xProto) {
+                    "vmess" -> "VMess"
+                    "trojan" -> "Trojan"
+                    "ss" -> "SS"
+                    else -> "VLESS"
+                }
+                "SSH via $protoName $netName$tlsName"
+            }
+            sshWs -> if (isSSL) "SSH WSS" else "SSH WS"
+            proto == "vmess" || proto == "vless" || proto == "trojan" || proto == "ss" -> {
                 val netName = ConfigStore.netDisplay(v2Net)
                 val tlsName = when {
                     v2Pbk.isNotEmpty() -> " Reality"
@@ -94,6 +113,10 @@ class ServerEntry(raw: JSONObject) {
         raw.put("V2Alpn", v2Alpn)
         raw.put("SsMethod", ssMethod)
         raw.put("SDNS", "false")
+        raw.put("SshWs", sshWs)
+        raw.put("ViaXray", viaXray)
+        raw.put("XProto", xProto)
+        raw.put("XUser", xUser)
         raw.put("isSSL", isSSL)
         raw.put("Custom", custom)
         return ServerEntry(raw)

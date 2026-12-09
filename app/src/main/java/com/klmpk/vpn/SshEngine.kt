@@ -32,8 +32,15 @@ import javax.net.ssl.X509TrustManager
  * - koneksi SSH (OpenSSH :22 atau stunnel :443 bila isSSL)
  * - server SOCKS5 lokal untuk hev-socks5-tunnel (TCP CONNECT)
  * - relai UDP: DNS (UDP :53) diforward sebagai DNS-over-TCP lewat SSH
+ * Jalur khusus gaya HTTP Custom (mode baru; jalur SlowDNS TIDAK disentuh):
+ * - viaXray: SSH menyambung lewat SOCKS5 outbound Xray (upstreamSocksPort)
+ * - sshWs  : SSH dikapsul di atas WebSocket (WSS bila isSSL)
  */
-class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
+class SshEngine(
+    private val entry: ServerEntry,
+    private val socksPort: Int,
+    private val upstreamSocksPort: Int = 0
+) {
 
     private class SocksTarget(val cmd: Int, val host: String, val port: Int)
 
@@ -97,7 +104,14 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         udpSocket = udp
         udpReplyPort = udp.localPort
 
-        LogBus.post("SSH terhubung (${entry.user}@${entry.serverIP}:${entry.connectPort}${if (entry.isSSL) " via TLS/stunnel" else ""})")
+        LogBus.post(
+            "SSH terhubung (${entry.user}@${entry.serverIP}:${entry.connectPort}" +
+                when {
+                    entry.viaXray -> " via Xray/${entry.xProto.uppercase()}"
+                    entry.isSSL -> " via TLS/stunnel"
+                    else -> ""
+                } + ")"
+        )
         LogBus.post("SOCKS5 lokal: TCP :$socksPort • UDP relay :$udpReplyPort")
         ready = true
 
@@ -415,8 +429,12 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
             // Untuk mode SSL, stream SSH dibaca langsung dari SSLSocket (negosiasi
             // payload/proxy sudah selesai sebelum TLS). Mode SSH biasa memakai
             // PushbackInputStream agar byte bug passthrough tidak hilang.
+            // Mode SSH WS/WSS: WebSocketSocket sudah menyediakan stream decode
+            // frame-nya sendiri — byte bug passthrough sudah ditelan decoder.
             override fun getInputStream(socket: Socket): InputStream =
-                if (entry.isSSL) socket.getInputStream() else (rawPin ?: socket.getInputStream())
+                if (socket is WebSocketSocket) socket.getInputStream()
+                else if (entry.isSSL) socket.getInputStream()
+                else (rawPin ?: socket.getInputStream())
 
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
         }
@@ -427,17 +445,34 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
      * 1. TCP ke proxy/bug (kalau diisi) atau langsung ke server.
      * 2. Payload HTTP (kalau diisi) atau CONNECT (proxy tanpa payload).
      * 3. TLS wrap kalau mode SSL, SNI dipakai kalau diisi.
+     * 4. Jalur khusus HC: WebSocket upgrade (SSH WS / WSS).
      */
     private fun buildTunnel(): Socket {
         rawPin = null
         // SlowDNS aktif: SSH jalan di atas tunnel DNS (dnstt-client lokal),
-        // payload/proxy/bug tidak dipakai di mode ini.
+        // payload/proxy/bug tidak dipakai di mode ini. (JALUR LAMA — tidak
+        // diubah sedikit pun agar mode SlowDNS yang sudah jalan tetap utuh.)
         if (entry.sdns) {
             val s = Socket()
             s.tcpNoDelay = true
             LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
             s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
             return if (entry.isSSL) wrapTls(s) else s
+        }
+        // Jalur khusus HC "SSH via Xray": SSH menyambung lewat SOCKS5 outbound
+        // Xray yang dinyalakan TunnelService di 127.0.0.1:upstreamSocksPort.
+        // Transport/TLS ditangani streamSettings Xray — payload/proxy/bug dan
+        // wrapTls lokal tidak dipakai di jalur ini.
+        if (entry.viaXray && upstreamSocksPort > 0) {
+            val s = Socket()
+            s.tcpNoDelay = true
+            LogBus.post(
+                "SSH via Xray (${entry.xProto.uppercase()} ${entry.v2Net.uppercase()}) → " +
+                    "SOCKS 127.0.0.1:$upstreamSocksPort → ${entry.serverIP}:${entry.connectPort}"
+            )
+            s.connect(InetSocketAddress("127.0.0.1", upstreamSocksPort), 15000)
+            socks5Connect(s, entry.serverIP, entry.connectPort)
+            return s
         }
         val proxyOn = entry.proxyIP.isNotEmpty() && entry.proxyPort.toIntOrNull() != null
         val payOn = entry.payload.isNotEmpty()
@@ -459,7 +494,274 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         } else if (proxyOn) {
             sendProxyConnect(s)
         }
-        return if (entry.isSSL) wrapTls(s) else s
+        val sock: Socket = if (entry.isSSL) wrapTls(s) else s
+        // Jalur khusus HC "SSH WS/WSS": setelah TCP (+payload/proxy) dan TLS
+        // (untuk WSS), naikkan layer WebSocket sebelum handshake SSH.
+        return if (entry.sshWs) wsHandshake(sock) else sock
+    }
+
+    /** SOCKS5 CONNECT ke target lewat upstream Xray (tanpa auth). */
+    private fun socks5Connect(s: Socket, host: String, port: Int) {
+        val out = s.getOutputStream()
+        val inp = s.getInputStream()
+        out.write(byteArrayOf(0x05, 0x01, 0x00))
+        out.flush()
+        val greet = ByteArray(2)
+        readFully(inp, greet)
+        if (greet[1].toInt() != 0x00) throw IOException("upstream Xray menolak SOCKS method")
+        val hostBytes = host.toByteArray(Charsets.US_ASCII)
+        out.write(
+            byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()) + hostBytes +
+                byteArrayOf(((port shr 8) and 0xFF).toByte(), (port and 0xFF).toByte())
+        )
+        out.flush()
+        val head = ByteArray(4)
+        readFully(inp, head)
+        if (head[1].toInt() != 0x00)
+            throw IOException("upstream Xray gagal CONNECT (rep ${head[1].toInt()})")
+        val rest: Int = when (head[3].toInt()) {
+            0x01 -> 4 + 2          // IPv4 + port
+            0x04 -> 16 + 2         // IPv6 + port
+            else -> {              // domain: 1 byte panjang + domain + port
+                val l = inp.read()
+                if (l < 0) throw EOFException("upstream Xray EOF")
+                l + 2
+            }
+        }
+        val skip = ByteArray(rest)
+        readFully(inp, skip)
+        LogBus.post("SOCKS upstream Xray: CONNECT $host:$port OK")
+    }
+
+    // ---------- Jalur khusus HC: SSH over WebSocket ----------
+
+    /**
+     * Naikkan layer WebSocket di atas socket yang sudah siap (TCP + payload
+     * + TLS bila WSS): handshake Upgrade, lalu seluruh stream SSH dikapsul
+     * jadi frame binary WS. Path/Host dipakai dari field Path/Host header.
+     */
+    private fun wsHandshake(sock: Socket): Socket {
+        val path = (entry.v2Path.ifEmpty { "/" }).let { if (it.startsWith("/")) it else "/$it" }
+        val host = entry.v2Host.ifEmpty { entry.serverIP }
+        val key = java.util.Base64.getEncoder().encodeToString(ByteArray(16).also {
+            SecureRandom().nextBytes(it)
+        })
+        // SSH SSL/WSS: stream SSLSocket (byte bug passthrough di mode SSL
+        // memang tidak dipakai — perilaku sama dengan mode SSH SSL lama).
+        // SSH WS: rawPin (PushbackInputStream) agar byte bug yang sudah
+        // terbaca tidak hilang dari stream WS.
+        val underIn: InputStream =
+            if (entry.isSSL) sock.getInputStream() else (rawPin ?: sock.getInputStream())
+        val out = sock.getOutputStream()
+        val req = buildString {
+            append("GET $path HTTP/1.1\r\n")
+            append("Host: $host\r\n")
+            append("Upgrade: websocket\r\n")
+            append("Connection: Upgrade\r\n")
+            append("Sec-WebSocket-Key: $key\r\n")
+            append("Sec-WebSocket-Version: 13\r\n")
+            append("User-Agent: KLMPK/1.0\r\n\r\n")
+        }
+        LogBus.post("WebSocket Upgrade $path (Host: $host)…")
+        out.write(req.toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+
+        sock.soTimeout = 10000
+        val head = readHttpHead(underIn)
+        sock.soTimeout = 0
+        val status = head.lineSequence().firstOrNull() ?: ""
+        LogBus.post("Respons WS: ${status.take(90)}")
+        if (!Regex("HTTP/1\\.[01] 101").containsMatchIn(status)) {
+            throw IOException("WebSocket upgrade gagal: ${status.take(60)}")
+        }
+        LogBus.post("Layer WebSocket siap — handshake SSH dimulai…")
+        return WebSocketSocket(sock, underIn, out)
+    }
+
+    private fun readHttpHead(inp: InputStream): String {
+        val buf = ByteArray(8192)
+        var n = 0
+        while (n < buf.size) {
+            val b = inp.read()
+            if (b < 0) break
+            buf[n++] = b.toByte()
+            if (n >= 4 && buf[n - 4] == 13.toByte() && buf[n - 3] == 10.toByte() &&
+                buf[n - 2] == 13.toByte() && buf[n - 1] == 10.toByte()
+            ) break
+        }
+        return String(buf, 0, n, Charsets.ISO_8859_1)
+    }
+
+    /**
+     * Socket palsu yang memetakan stream SSH ↔ frame WebSocket binary:
+     * - keluar: tiap write jadi 1 frame binary client→server (masked).
+     * - masuk : frame data dirangkai (termasuk fragmentasi), ping dijawab
+     *   pong otomatis, close frame / EOF → EOF di stream input.
+     * JSch memakai socket ini transparan lewat SocketFactory.
+     */
+    private class WebSocketSocket(
+        private val real: Socket,
+        underIn: InputStream,
+        private val underOut: OutputStream
+    ) : Socket() {
+
+        private val writeLock = Object()
+        private val maskRnd = SecureRandom()
+        private val input = WsInputStream(underIn)
+        private val output = WsOutputStream()
+
+        override fun getInputStream(): InputStream = input
+        override fun getOutputStream(): OutputStream = output
+        override fun isConnected(): Boolean = real.isConnected
+        override fun isClosed(): Boolean = real.isClosed
+        override fun isBound(): Boolean = real.isBound
+        override fun close() {
+            try {
+                synchronized(writeLock) { sendFrame(0x8, ByteArray(0)) }
+            } catch (_: Exception) {
+            }
+            try { real.close() } catch (_: Exception) {}
+        }
+        override fun setSoTimeout(t: Int) { real.soTimeout = t }
+        override fun getSoTimeout(): Int = real.soTimeout
+        override fun setTcpNoDelay(on: Boolean) { real.tcpNoDelay = on }
+        override fun getTcpNoDelay(): Boolean = real.tcpNoDelay
+        override fun isInputShutdown(): Boolean = real.isInputShutdown
+        override fun isOutputShutdown(): Boolean = real.isOutputShutdown
+        override fun shutdownOutput() { real.shutdownOutput() }
+        override fun shutdownInput() { real.shutdownInput() }
+
+        private fun sendFrame(opcode: Int, payload: ByteArray) {
+            val mask = ByteArray(4).also { maskRnd.nextBytes(it) }
+            val head = java.io.ByteArrayOutputStream()
+            head.write(0x80 or opcode) // FIN=1
+            when {
+                payload.size < 126 -> head.write(0x80 or payload.size)
+                payload.size < 65536 -> {
+                    head.write(0x80 or 126)
+                    head.write((payload.size shr 8) and 0xFF)
+                    head.write(payload.size and 0xFF)
+                }
+                else -> {
+                    head.write(0x80 or 127)
+                    val l = payload.size.toLong()
+                    for (sh in 56 downTo 0 step 8)
+                        head.write(((l shr sh) and 0xFF).toInt())
+                }
+            }
+            head.write(mask)
+            underOut.write(head.toByteArray())
+            val masked = ByteArray(payload.size)
+            for (i in masked.indices)
+                masked[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+            underOut.write(masked)
+            underOut.flush()
+        }
+
+        private inner class WsInputStream(private val under: InputStream) : InputStream() {
+            private var frame = ByteArray(0)
+            private var pos = 0
+            private var eof = false
+            private val fragBuf = java.io.ByteArrayOutputStream()
+
+            private fun readByte(): Int {
+                val b = under.read()
+                if (b < 0) eof = true
+                return b
+            }
+
+            private fun readFullyS(b: ByteArray): Boolean {
+                var off = 0
+                while (off < b.size) {
+                    val n = under.read(b, off, b.size - off)
+                    if (n < 0) { eof = true; return false }
+                    off += n
+                }
+                return true
+            }
+
+            /** Baca frame berikutnya; return true bila ada data siap dibaca. */
+            private fun refill(): Boolean {
+                while (true) {
+                    val b0 = readByte(); if (b0 < 0) return false
+                    val b1 = readByte(); if (b1 < 0) return false
+                    val fin = (b0 and 0x80) != 0
+                    val op = b0 and 0x0F
+                    val isMasked = (b1 and 0x80) != 0
+                    var len = b1 and 0x7F
+                    if (len == 126) {
+                        val hi = readByte(); val lo = readByte()
+                        if (lo < 0) return false
+                        len = ((hi and 0xFF) shl 8) or (lo and 0xFF)
+                    } else if (len == 127) {
+                        var ext = 0L
+                        for (i in 0 until 8) {
+                            val b = readByte(); if (b < 0) return false
+                            ext = (ext shl 8) or (b and 0xFF).toLong()
+                        }
+                        if (ext > Int.MAX_VALUE) return false
+                        len = ext.toInt()
+                    }
+                    val mask = ByteArray(4)
+                    if (isMasked && !readFullyS(mask)) return false
+                    val payload = ByteArray(len)
+                    if (len > 0 && !readFullyS(payload)) return false
+                    if (isMasked)
+                        for (i in payload.indices)
+                            payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+                    when (op) {
+                        0x9 -> try {
+                            synchronized(writeLock) { sendFrame(0xA, payload) } // pong
+                        } catch (_: Exception) {}
+                        0x8 -> return false // close
+                        0x0, 0x1, 0x2 -> {  // continuation / text / binary
+                            fragBuf.write(payload)
+                            if (fin) {
+                                frame = fragBuf.toByteArray()
+                                fragBuf.reset()
+                                pos = 0
+                                return true
+                            }
+                        }
+                        // pong (0xA) dan lainnya: buang
+                    }
+                }
+            }
+
+            private fun ensure() {
+                if (pos < frame.size || eof) return
+                if (!refill()) frame = ByteArray(0)
+            }
+
+            override fun read(): Int {
+                ensure()
+                if (pos >= frame.size) return -1
+                return frame[pos++].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                ensure()
+                if (pos >= frame.size) return -1
+                val n = minOf(len, frame.size - pos)
+                System.arraycopy(frame, pos, b, off, n)
+                pos += n
+                return n
+            }
+
+            override fun available(): Int = frame.size - pos
+        }
+
+        private inner class WsOutputStream : OutputStream() {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()))
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                val data = if (off == 0 && len == b.size) b else b.copyOfRange(off, off + len)
+                synchronized(writeLock) { sendFrame(0x2, data) }
+            }
+            override fun flush() {
+                try { underOut.flush() } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun sendPayload(s: Socket, connHost: String, connPort: Int) {

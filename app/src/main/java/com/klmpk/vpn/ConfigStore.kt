@@ -16,7 +16,7 @@ object ConfigStore {
     class UserConfig(
         val id: Long,
         val name: String,
-        val proto: String,      // "ssh" | "ssl" | "vmess" | "vless" | "trojan" | "ss"
+        val proto: String,      // "ssh" | "ssl" | "ssh-ws" | "ssh-xray-*" | "vmess" | "vless" | "trojan" | "ss"
         val host: String,
         val port: String,
         val user: String,       // username SSH / UUID / password trojan / password ss
@@ -37,6 +37,7 @@ object ConfigStore {
         val fp: String = "",            // reality utls fingerprint
         val alpn: String = "",
         val method: String = "",        // cipher shadowsocks
+        val xUser: String = "",         // jalur HC SSH via Xray: UUID/password Xray (kosong = pakai user)
         val slowDns: Boolean = false,   // transport SlowDNS (dnstt)
         val nsDomain: String = "",      // Nameserver dnstt (ns-*/nsx-*.domain)
         val pubKey: String = "",        // public key dnstt (64 hex)
@@ -78,6 +79,7 @@ object ConfigStore {
                         fp = o.optString("fp"),
                         alpn = o.optString("alpn"),
                         method = o.optString("method"),
+                        xUser = o.optString("xUser"),
                         slowDns = o.optBoolean("slowDns", false),
                         nsDomain = o.optString("nsDomain"),
                         pubKey = o.optString("pubKey"),
@@ -120,6 +122,7 @@ object ConfigStore {
                     .put("fp", c.fp)
                     .put("alpn", c.alpn)
                     .put("method", c.method)
+                    .put("xUser", c.xUser)
                     .put("slowDns", c.slowDns)
                     .put("nsDomain", c.nsDomain)
                     .put("pubKey", c.pubKey)
@@ -143,6 +146,11 @@ object ConfigStore {
             "trojan" -> "Trojan $netName$tlsName$sd"
             "ss" -> "Shadowsocks$sd"
             "ssl" -> "SSH SSL/SNI$sd"
+            // Jalur khusus gaya HTTP Custom (mode baru, terpisah dari SlowDNS)
+            "ssh-ws" -> (if (c.tls) "SSH WSS" else "SSH WS") + sd
+            "ssh-xray-vless" -> "SSH via VLESS $netName$tlsName$sd"
+            "ssh-xray-vmess" -> "SSH via VMess $netName$tlsName$sd"
+            "ssh-xray-trojan" -> "SSH via Trojan $netName$tlsName$sd"
             else -> "SSH$sd"
         }
     }
@@ -159,14 +167,25 @@ object ConfigStore {
     /** Petakan config user ke ServerEntry format IDLVPN agar engine tak perlu diubah. */
     fun toServerEntry(c: UserConfig): ServerEntry {
         val o = JSONObject()
+        // Jalur khusus gaya HTTP Custom (mode baru): proto app dipetakan ke
+        // Proto "ssh" + flag SshWs (SSH WS/WSS) atau ViaXray+XProto+XUser
+        // (SSH via Xray). Mode lama tidak berubah.
+        val isSshWs = c.proto == "ssh-ws"
+        val isSshXray = c.proto.startsWith("ssh-xray-")
         o.put("Name", c.name)
         o.put("ServerIP", c.host)
         o.put("ServerPort", c.port)
         o.put("ServerUser", c.user)
         o.put("ServerPass", c.pass)
         o.put("SNI", c.sni)
-        o.put("Proto", if (c.proto == "ssl") "ssh" else c.proto)
-        o.put("isSSL", (c.proto == "ssl").toString())
+        o.put("Proto", if (c.proto == "ssl" || isSshWs || isSshXray) "ssh" else c.proto)
+        // SSH WS + TLS = WSS (TLS lokal dulu, baru WS). SSH via Xray: TLS
+        // ditangani streamSettings Xray (V2TLS), isSSL tetap false.
+        o.put("isSSL", (c.proto == "ssl" || (isSshWs && c.tls)).toString())
+        o.put("SshWs", isSshWs.toString())
+        o.put("ViaXray", isSshXray.toString())
+        o.put("XProto", if (isSshXray) c.proto.removePrefix("ssh-xray-") else "")
+        o.put("XUser", c.xUser)
         o.put("Payload", if (c.useCustom) c.payload else "")
         o.put("ProxyIP", if (c.useCustom) c.proxyIP else "")
         o.put("ProxyPort", if (c.useCustom) c.proxyPort else "")

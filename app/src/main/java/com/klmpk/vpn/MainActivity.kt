@@ -32,6 +32,14 @@ class MainActivity : Activity() {
     private val MODE_SPECS = listOf(
         ModeSpec("SSH", "ssh", "tcp", false),
         ModeSpec("SSH SSL / SNI", "ssl", "tcp", false),
+        // Jalur khusus gaya HTTP Custom (mode baru; jalur SlowDNS tidak disentuh)
+        ModeSpec("SSH WS", "ssh-ws", "ws", false),
+        ModeSpec("SSH WSS (WS + TLS)", "ssh-ws", "ws", true),
+        ModeSpec("SSH via VLESS WS", "ssh-xray-vless", "ws", false),
+        ModeSpec("SSH via VLESS WS SSL", "ssh-xray-vless", "ws", true),
+        ModeSpec("SSH via VMess WS", "ssh-xray-vmess", "ws", false),
+        ModeSpec("SSH via VMess WS SSL", "ssh-xray-vmess", "ws", true),
+        ModeSpec("SSH via Trojan WS SSL", "ssh-xray-trojan", "ws", true),
         ModeSpec("VMess WS", "vmess", "ws", false),
         ModeSpec("VMess WS SSL", "vmess", "ws", true),
         ModeSpec("VMess gRPC", "vmess", "grpc", false),
@@ -106,6 +114,9 @@ class MainActivity : Activity() {
     private lateinit var dlgNs: EditText
     private lateinit var dlgPub: EditText
     private lateinit var dlgRes: EditText
+    // Jalur khusus HC "SSH via Xray": UUID/password Xray terpisah dari akun SSH
+    private lateinit var boxXUser: LinearLayout
+    private lateinit var dlgXUser: EditText
 
     private val handler = Handler(Looper.getMainLooper())
     private val uiTick = object : Runnable {
@@ -262,6 +273,8 @@ class MainActivity : Activity() {
         dlgNs = view.findViewById(R.id.edCfgNsDomain)
         dlgPub = view.findViewById(R.id.edCfgPubKey)
         dlgRes = view.findViewById(R.id.edCfgResolver)
+        boxXUser = view.findViewById(R.id.boxXUser)
+        dlgXUser = view.findViewById(R.id.edCfgXUser)
 
         dlgMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, MODE_SPECS.map { it.label })
         dlgMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -300,6 +313,7 @@ class MainActivity : Activity() {
             dlgNs.setText(c.nsDomain)
             dlgPub.setText(c.pubKey)
             dlgRes.setText(c.dnsResolver)
+            dlgXUser.setText(c.xUser)
         } else {
             // jangan langsung diisi — semua kosong, user mengetik sendiri
             dlgMode.setSelection(0, false)
@@ -319,6 +333,7 @@ class MainActivity : Activity() {
             dlgNs.text.clear()
             dlgPub.text.clear()
             dlgRes.text.clear()
+            dlgXUser.text.clear()
         }
         toggleSections(if (isEdit) MODE_SPECS[dlgMode.selectedItemPosition.coerceAtLeast(0)] else MODE_SPECS[0])
 
@@ -333,24 +348,38 @@ class MainActivity : Activity() {
     private fun toggleSections(spec: ModeSpec) {
         val proto = spec.proto
         val isSshFamily = proto == "ssh" || proto == "ssl"
+        val isSshXray = proto.startsWith("ssh-xray-")
+        val isSshKind = isSshFamily || proto == "ssh-ws" || isSshXray
         val sdns = dlgSlowdns.isChecked
         // SNI dipakai SSH SSL, semua mode TLS (ws/gRPC/XHTTP/HTTPUpgrade SSL),
         // VLESS Reality, dan Trojan (semua transportnya TLS).
         boxSni.visibility =
             if (proto == "ssl" || spec.tls || proto == "vless" || proto == "trojan") View.VISIBLE
             else View.GONE
-        lblPass.visibility = if (isSshFamily) View.VISIBLE else View.GONE
-        dlgPass.visibility = if (isSshFamily) View.VISIBLE else View.GONE
+        lblPass.visibility = if (isSshKind) View.VISIBLE else View.GONE
+        dlgPass.visibility = if (isSshKind) View.VISIBLE else View.GONE
+        // UUID/password Xray hanya untuk jalur HC "SSH via Xray"
+        boxXUser.visibility = if (isSshXray) View.VISIBLE else View.GONE
+        // Path WS & Host header: hidden hanya untuk SSH/SSH SSL murni;
+        // SSH WS (path endpoint WS) dan SSH via Xray (path ws outbound) butuh
+        // keduanya, sama seperti mode VMess/VLESS.
         lblPath.visibility = if (isSshFamily) View.GONE else View.VISIBLE
         dlgPath.visibility = if (isSshFamily) View.GONE else View.VISIBLE
-        // Host header ala 1FTunnel: tampil untuk mode Xray (VMess/VLESS/Trojan)
         lblHostHeader.visibility = if (isSshFamily) View.GONE else View.VISIBLE
         dlgHostHeader.visibility = if (isSshFamily) View.GONE else View.VISIBLE
-        // SlowDNS bisa untuk semua mode; SSH+SlowDNS tidak pakai payload/bug
-        dlgCustom.visibility = if (isSshFamily && !sdns) View.VISIBLE else View.GONE
+        // Payload/bug: SSH, SSH SSL, SSH WS (injek sebelum WS upgrade). Untuk
+        // SSH via Xray tidak berlaku — transport ditangani Xray (diabaikan).
+        val payloadUsable = isSshFamily || proto == "ssh-ws"
+        dlgCustom.visibility = if (payloadUsable && !sdns) View.VISIBLE else View.GONE
         boxCustom.visibility =
-            if (isSshFamily && !sdns && dlgCustom.isChecked) View.VISIBLE else View.GONE
+            if (payloadUsable && !sdns && dlgCustom.isChecked) View.VISIBLE else View.GONE
         boxSlowdns.visibility = if (sdns) View.VISIBLE else View.GONE
+        // Jalur SlowDNS dan jalur HC tidak boleh digabung di UI — jalur HC
+        // (SSH WS / SSH via Xray) diberi catatan agar user tidak mengaktifkan
+        // SlowDNS bersamaan (SlowDNS tetap berjalan utuh di mode lama).
+        if (sdns && (proto == "ssh-ws" || isSshXray)) {
+            LogBus.post("Catatan: SlowDNS + jalur HC tidak digabung — jalur HC diabaikan saat SlowDNS aktif.")
+        }
     }
 
     private fun validateDialog(proto: String): String? {
@@ -359,9 +388,12 @@ class MainActivity : Activity() {
         if (port == null || port < 1 || port > 65535) return "Port tidak valid (1-65535)"
         if (dlgUser.text.toString().trim().isEmpty())
             return if (proto == "vmess" || proto == "vless") "UUID harus diisi" else "Username harus diisi"
-        if (proto == "ssh" || proto == "ssl") {
+        val isSshKind = proto == "ssh" || proto == "ssl" ||
+            proto == "ssh-ws" || proto.startsWith("ssh-xray-")
+        if (isSshKind) {
             if (dlgPass.text.toString().isEmpty()) return "Password harus diisi"
-            if (dlgCustom.isChecked &&
+            val payloadUsable = proto == "ssh" || proto == "ssl" || proto == "ssh-ws"
+            if (payloadUsable && dlgCustom.isChecked &&
                 dlgPayload.text.toString().trim().isEmpty() &&
                 dlgProxyIP.text.toString().trim().isEmpty()
             ) return "Payload atau proxy minimal satu yang diisi"
@@ -402,6 +434,7 @@ class MainActivity : Activity() {
             hostHeader = dlgHostHeader.text.toString().trim(),
             net = spec.net,
             tls = spec.tls,
+            xUser = dlgXUser.text.toString().trim(),
             slowDns = dlgSlowdns.isChecked,
             nsDomain = dlgNs.text.toString().trim(),
             pubKey = dlgPub.text.toString().trim(),

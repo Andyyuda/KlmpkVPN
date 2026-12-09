@@ -161,6 +161,33 @@
             android:layout_marginTop="4dp"
             android:hint="password SSH"/>
 
+        <LinearLayout
+            android:id="@+id/boxXUser"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="UUID / password Xray"
+                android:textSize="12sp"
+                android:textColor="#8A93A5"
+                android:paddingTop="10dp"/>
+
+            <EditText
+                android:id="@+id/edCfgXUser"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="#1A2029"
+                android:padding="10dp"
+                android:singleLine="true"
+                android:textSize="14sp"
+                android:layout_marginTop="4dp"
+                android:hint="kosong = pakai username di atas"/>
+        </LinearLayout>
+
         <TextView
             android:id="@+id/lblPath"
             android:layout_width="match_parent"

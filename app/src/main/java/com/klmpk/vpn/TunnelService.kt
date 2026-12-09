@@ -19,6 +19,9 @@ class TunnelService : VpnService() {
         const val EXTRA_ENTRY = "entry_index"
         const val ACTION_STOP = "com.klmpk.vpn.action.STOP"
         const val SOCKS_PORT = 1081
+        // Port SOCKS Xray upstream khusus jalur HC "SSH via Xray" — dipisah
+        // dari SOCKS_PORT (tun2socks) supaya kedua jalur tidak bertabrakan.
+        const val XRAY_SSH_PORT = 1082
         private const val PREFS = "klmpk_state"
         private const val PREF_LAST_ENTRY = "last_entry"
 
@@ -283,16 +286,34 @@ class TunnelService : VpnService() {
             }
 
             val ready = when (entry.proto) {
-                "vmess", "vless" -> {
+                // Fix: trojan/ss sebelumnya jatuh ke SshEngine (bug v64) —
+                // mode di UI ada tapi engine tidak pernah menyala.
+                "vmess", "vless", "trojan", "ss" -> {
                     val x = XrayEngine(applicationContext, entry, SOCKS_PORT)
                     xrayEngine = x
                     x.start()
                 }
                 else -> {
-                    val s = SshEngine(entry, SOCKS_PORT)
-                    sshEngine = s
-                    s.start()
-                    s.awaitReady(20000)
+                    // Jalur khusus HC "SSH via Xray" (mode baru; jalur SlowDNS
+                    // lama tidak disentuh): Xray dinyalakan dulu sebagai SOCKS
+                    // upstream di port terpisah, SSH baru menyambung lewatnya.
+                    if (entry.viaXray && !entry.sdns) {
+                        val x = XrayEngine(applicationContext, entry, XRAY_SSH_PORT)
+                        xrayEngine = x
+                        if (!x.start()) {
+                            false
+                        } else {
+                            val s = SshEngine(entry, SOCKS_PORT, upstreamSocksPort = XRAY_SSH_PORT)
+                            sshEngine = s
+                            s.start()
+                            s.awaitReady(25000)
+                        }
+                    } else {
+                        val s = SshEngine(entry, SOCKS_PORT)
+                        sshEngine = s
+                        s.start()
+                        s.awaitReady(20000)
+                    }
                 }
             }
             if (!ready) {
