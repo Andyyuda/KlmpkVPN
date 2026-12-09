@@ -30,6 +30,13 @@ Gabungan gaya **1FTunnel** (config manual, payload/bug injek) dan **IDLVPN**
   JSch tidak berubah). Baris log diwarnai: merah gagal/error, kuning
   peringatan, hijau sukses/banner/ping. Lihat
   [docs/ping-banner-v68.md](docs/ping-banner-v68.md).
+- **Profil HC SlowDNS konek** (v69): payload dikirim **lewat tunnel** dulu
+  di probe & koneksi SSH (ala HTTP Custom — router instansi `slow-*`
+  merouting per path HTTP, stream mentah tanpa payload tidak dijawab);
+  urutan resolver baru menaruh **IP server :53 di depan** (delegasi NS
+  NXDOMAIN di resolver publik — terverifikasi langsung; dnstt-server
+  otoritatif menjawab kedua NS). Profil 1FT tidak berubah. Lihat
+  [docs/sdns-hc-v69.md](docs/sdns-hc-v69.md).
 - **Jalur khusus gaya HTTP Custom** (v65): **SSH WS / SSH WSS** (WebSocket
   upgrade → SSH) dan **SSH via VLESS/VMess/Trojan WS (+SSL)** — SSH menyambung
   lewat SOCKS outbound Xray; jalur SlowDNS lama tidak disentuh.

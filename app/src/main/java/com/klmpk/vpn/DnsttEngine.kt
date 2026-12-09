@@ -96,13 +96,17 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         goodMode = prefs.getString("sdns_last_good_mode", "")?.trim()?.lowercase().orEmpty()
         if (goodMode !in MODE_NAMES) goodMode = ""
 
-        // Urutan resolver ala NS Tunnel Pro (terbukti jalan di carrier):
-        // resolver eksplisit → DNS carrier/jaringan → IP server :53 → 8.8.8.8.
+        // Urutan resolver (v69): resolver eksplisit → IP server :53 →
+        // DNS carrier/jaringan → 8.8.8.8. IP server dinaikkan ke depan
+        // karena delegasi NSSlowDNS di resolver publik sering tidak ada
+        // (NXDOMAIN terverifikasi untuk kedua NS autoscript) — dnstt-server
+        // di IP server otoritatif untuk NS-nya sendiri, jadi kandidat paling
+        // andal; DNS operator tetap dicoba kalau :53 server diblok carrier.
         val candidates = buildList {
             val r = entry.sdnsRes.trim()
             if (r.isNotEmpty()) add(if (r.contains(":")) r else "$r:53")
-            addAll(deviceDnsCandidates())
             if (entry.serverIP.isNotBlank()) add("${entry.serverIP}:53")
+            addAll(deviceDnsCandidates())
             add(FALLBACK_RESOLVER)
         }.distinct()
         LogBus.post(
@@ -199,6 +203,28 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     }
 
     /**
+     * Payload lewat tunnel untuk profil HC (v69): payload config dengan
+     * placeholder dasar di-expand, atau payload HC default bila kosong —
+     * sama logikanya dengan SshEngine supaya probe dan koneksi asli
+     * memakai byte yang identik.
+     */
+    private fun hcPayload(): String {
+        val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/124.0.0.0 Mobile Safari/537.36"
+        val raw = entry.payload.trim()
+        val base = if (raw.isNotEmpty()) raw else
+            "GET / HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]" +
+                "User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
+        return base
+            .replace("[crlf]", "\r\n").replace("[CRLF]", "\r\n")
+            .replace("[cr]", "\r").replace("[lf]", "\n")
+            .replace("[method]", "GET").replace("[version]", "HTTP/1.1")
+            .replace("[ua]", ua).replace("[UA]", ua)
+            .replace("[host]", entry.serverIP).replace("[HOST]", entry.serverIP)
+            .replace("[hostname]", entry.serverIP)
+    }
+
+    /**
      * Probe lewat tunnel (satu koneksi TCP ke listener dnstt):
      *  - mode SSH: tunggu banner "SSH-" dari sshd di sisi server.
      *  - mode lain (route xray per path): kirim request ws kecil, tunggu
@@ -214,9 +240,25 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 s.connect(InetSocketAddress("127.0.0.1", PORT), 3000)
                 s.soTimeout = 1000
                 if (entry.proto == "ssh") {
-                    val head = ByteArray(16)
+                    // Profil HC (v69): payload dikirim lewat tunnel DULU ala
+                    // HTTP Custom — router server instansi slow-* merouting
+                    // stream per path HTTP, stream mentah tanpa payload tidak
+                    // dijawab sehingga probe lama selalu gagal di semua
+                    // resolver (laporan: profil HC tidak konek, 1FT aman).
+                    // Banner bisa datang SETELAH respons HTTP router
+                    // (101/4xx) — cari "SSH-" di seluruh buffer, bukan hanya
+                    // di awal stream.
+                    val pay = if (entry.sdnsHc) hcPayload() else ""
+                    if (pay.isNotEmpty()) {
+                        s.getOutputStream().apply {
+                            write(pay.toByteArray(Charsets.ISO_8859_1))
+                            flush()
+                        }
+                    }
+                    val head = ByteArray(512)
                     var n = 0
-                    while (n < 4 && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
+                    while (n < head.size && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
+                        if (n >= 4 && String(head, 0, n, Charsets.ISO_8859_1).contains("SSH-")) break
                         try {
                             val r = s.getInputStream().read(head, n, head.size - n)
                             if (r < 0) break
@@ -224,9 +266,14 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                         } catch (_: SocketTimeoutException) {
                         }
                     }
-                    val banner = String(head, 0, n, Charsets.ISO_8859_1)
-                    if (banner.startsWith("SSH-")) {
-                        LogBus.post("dnstt probe: tunnel hidup — banner ${banner.trim().take(30)}")
+                    val data = String(head, 0, n, Charsets.ISO_8859_1)
+                    val idx = data.indexOf("SSH-")
+                    if (idx >= 0) {
+                        val banner = data.substring(idx).lineSequence().firstOrNull() ?: ""
+                        LogBus.post(
+                            "dnstt probe: tunnel hidup — banner ${banner.trim().take(30)}" +
+                                if (pay.isNotEmpty()) " (payload lewat tunnel, gaya HC)" else ""
+                        )
                         true
                     } else false
                 } else {

@@ -232,6 +232,7 @@ object ConfigStore {
         o.put("SDNS_NS", if (useHcProfile) c.hcNs else c.nsDomain)
         o.put("SDNS_PUB", if (useHcProfile) c.hcPub else c.pubKey)
         o.put("SDNS_RES", if (useHcProfile) c.hcRes else c.dnsResolver)
+        o.put("SDNS_HC", if (useHcProfile) "true" else "false")
         o.put("V2Pin", "")
         o.put("Custom", "false")
         return ServerEntry(o)

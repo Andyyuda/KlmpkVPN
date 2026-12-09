@@ -33,6 +33,10 @@ class ServerEntry(raw: JSONObject) {
     val sdnsNs: String = raw.optString("SDNS_NS")
     val sdnsPub: String = raw.optString("SDNS_PUB")
     val sdnsRes: String = raw.optString("SDNS_RES")
+    // Profil HC aktif (v69): payload dikirim LEWAT TUNNEL sebelum SSH,
+    // persis HTTP Custom — router server instansi slow-* merouting stream
+    // per path HTTP, stream mentah tanpa payload tidak dijawab.
+    val sdnsHc: Boolean = raw.optString("SDNS_HC") == "true"
     // Jalur khusus gaya HTTP Custom (mode baru, TIDAK menyentuh jalur SlowDNS):
     // - sshWs  : SSH dijalankan di atas WebSocket (isSSL=true → WSS = TLS dulu)
     // - viaXray: SSH menyambung lewat SOCKS outbound Xray (VLESS/VMess/Trojan/SS)

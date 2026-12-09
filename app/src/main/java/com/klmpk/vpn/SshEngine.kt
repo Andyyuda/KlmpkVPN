@@ -466,6 +466,24 @@ class SshEngine(
             s.tcpNoDelay = true
             LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
             s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
+            // Profil HC (v69): payload dikirim LEWAT TUNNEL dulu (ala HTTP
+            // Custom) — router server instansi slow-* merouting stream per
+            // path HTTP; banner SSH datang setelah respons router (101/4xx).
+            // Sama strateginya dengan probe DnsttEngine, jadi kandidat
+            // resolver yang lolos probe pasti juga jalan di sini.
+            if (entry.sdnsHc) {
+                val pay = hcTunnelPayload()
+                if (pay.isNotEmpty()) {
+                    LogBus.post("Profil HC: payload dikirim lewat tunnel dulu (ala HTTP Custom)…")
+                    val target: Socket = if (entry.isSSL) wrapTls(s) else s
+                    target.getOutputStream().apply {
+                        write(pay.toByteArray(Charsets.ISO_8859_1))
+                        flush()
+                    }
+                    readResponseHead(target, allowPassthrough = !entry.isSSL)
+                    return target
+                }
+            }
             return if (entry.isSSL) wrapTls(s) else s
         }
         // Jalur khusus HC "SSH via Xray": SSH menyambung lewat SOCKS5 outbound
@@ -950,6 +968,26 @@ class SshEngine(
             }
             if (cap.size() > 512) peeking = false
         }
+    }
+
+    /**
+     * Payload lewat tunnel untuk profil HC (v69): payload config dengan
+     * placeholder dasar di-expand, atau payload HC default bila kosong —
+     * identik dengan hcPayload() di DnsttEngine (probe dan koneksi asli
+     * memakai byte yang sama).
+     */
+    private fun hcTunnelPayload(): String {
+        val raw = entry.payload.trim()
+        val base = if (raw.isNotEmpty()) raw else
+            "GET / HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]" +
+                "User-Agent: ${HC_USER_AGENT}[crlf]Upgrade: websocket[crlf][crlf]"
+        return base
+            .replace("[crlf]", "\r\n").replace("[CRLF]", "\r\n")
+            .replace("[cr]", "\r").replace("[lf]", "\n")
+            .replace("[method]", "GET").replace("[version]", "HTTP/1.1")
+            .replace("[ua]", HC_USER_AGENT).replace("[UA]", HC_USER_AGENT)
+            .replace("[host]", entry.serverIP).replace("[HOST]", entry.serverIP)
+            .replace("[hostname]", entry.serverIP)
     }
 
     private fun wrapTls(raw: Socket): Socket {
