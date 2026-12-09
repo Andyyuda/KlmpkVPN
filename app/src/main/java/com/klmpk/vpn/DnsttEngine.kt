@@ -125,12 +125,16 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         // Autoscript KLMPK memisahkan dua domain: ns-* + PUB_SSH untuk klien
         // SSH/APK (dilayani engine), slow-* + PUB_HC khusus aplikasi HC
         // (binary vendor menolak klien lain dengan "HC release authentication
-        // failed"). Config yang salah domain = gagal terus — beri tahu user.
+        // failed"). Di VPS yang sudah pasang hc-router (modul fix-slowdns-hc.sh)
+        // domain slow-* + PUB_HC juga berfungsi untuk APK — router memilah
+        // sesi HC (marker caama) ke vendor dan sesi fork ke dnstt-server
+        // vanilla berkunci sama. Tanpa router, pakai ns-* + PUB_SSH.
         if (ns.startsWith("slow-")) {
             LogBus.post(
-                "Perhatian: domain NS \"$ns\" adalah domain HC (slow-*). Untuk " +
-                    "APK/SSH pakai domain ns-* + PUB_SSH dari autoscript, bukan " +
-                    "slow-* + PUB_HC — kalau tidak, server menolak (gate HC)."
+                "Info: domain NS \"$ns\" = domain HC. Di VPS dengan hc-router " +
+                    "(fix-slowdns-hc.sh) jalur ini jalan untuk APK. Di VPS tanpa " +
+                    "router server vendor menolak (gate HC) — pakai domain ns-* " +
+                    "+ PUB_SSH di sana."
             )
         }
         killStale()
