@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var btnStop: Button
     private lateinit var btnPing: Button
     private lateinit var btnClear: Button
+    private lateinit var btnCopy: Button
     private lateinit var txtStatus: TextView
     private lateinit var txtLog: TextView
     private lateinit var scLog: ScrollView
@@ -95,6 +96,7 @@ class MainActivity : Activity() {
         btnStop = findViewById(R.id.btnStop)
         btnPing = findViewById(R.id.btnPing)
         btnClear = findViewById(R.id.btnClear)
+        btnCopy = findViewById(R.id.btnCopy)
         txtStatus = findViewById(R.id.txtStatus)
         txtLog = findViewById(R.id.txtLog)
         scLog = findViewById(R.id.scLog)
@@ -120,6 +122,19 @@ class MainActivity : Activity() {
         btnClear.setOnClickListener {
             LogBus.clear()
             txtLog.text = "Log dibersihkan.\n"
+        }
+        // COPY LOG: salin seluruh isi log ke clipboard — supaya saat gagal
+        // konek/diskonek, log bisa langsung ditempel ke chat untuk dianalisa
+        // (mis. membandingkan config SlowDNS dengan 1FTunnel).
+        btnCopy.setOnClickListener {
+            val text = LogBus.snapshot()
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("KLMPK VPN log", text))
+            Toast.makeText(
+                this,
+                "Log tersalin (${text.lines().size} baris) — tempel ke chat/WhatsApp",
+                Toast.LENGTH_SHORT
+            ).show()
         }
         val prefsPing = getSharedPreferences("klmpk_state", MODE_PRIVATE)
         cbPing.isChecked = prefsPing.getBoolean("auto_ping", true)

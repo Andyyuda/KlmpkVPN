@@ -126,18 +126,29 @@
             android:text="PING"
             android:textStyle="bold"
             android:textColor="#FFFFFF"
-            android:textSize="14sp"/>
+            android:textSize="13sp"/>
+
+        <Button
+            android:id="@+id/btnCopy"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:backgroundTint="#805AD5"
+            android:text="COPY LOG"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"/>
 
         <Button
             android:id="@+id/btnClear"
             android:layout_width="0dp"
             android:layout_height="46dp"
             android:layout_weight="1"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:backgroundTint="#4A5568"
             android:text="CLEAR LOG"
             android:textColor="#FFFFFF"
-            android:textSize="14sp"/>
+            android:textSize="13sp"/>
     </LinearLayout>
 
     <TextView
