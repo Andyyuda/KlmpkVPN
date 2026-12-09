@@ -19,6 +19,14 @@ import java.util.concurrent.atomic.AtomicReference
  * Semua koneksi TCP yang diterima di 127.0.0.1:PORT diteruskan lewat
  * tunnel DNS (UDP 53 ke resolver) ke dnstt-server di VPS.
  *
+ * v72 — urutan kandidat diubah: DIRECT ke IP server DICOGA PALING AWAL
+ * (menang walau glue record Cloudflare untuk domain NS belum ada — kasus
+ * nyata: delegasi NS untuk domain slow- dan ns- ada di Cloudflare tapi
+ * A record ns-* hilang, rekursi publik buntu → carrier/8.8.8/DoH gagal
+ * 22 detik sia-sia).
+ * Pesan gagal diperjelas: PUB_SSH (domain ns-*) vs PUB_HC (domain slow-*),
+ * plus hint A record ns-*.
+ *
  * v71 — type "1F" (label UI 1FTunnel) ternyata BUKAN nilai valid flag
  * -type fork (validasi nama standar miekg: TXT/NULL/AAAA/CNAME dst.) →
  * satu kontestan race mati instan "unsupported DNS record type" sejak
@@ -114,6 +122,17 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             LogBus.post("SlowDNS: Nameserver dan Public Key wajib diisi")
             return false
         }
+        // Autoscript KLMPK memisahkan dua domain: ns-* + PUB_SSH untuk klien
+        // SSH/APK (dilayani engine), slow-* + PUB_HC khusus aplikasi HC
+        // (binary vendor menolak klien lain dengan "HC release authentication
+        // failed"). Config yang salah domain = gagal terus — beri tahu user.
+        if (ns.startsWith("slow-")) {
+            LogBus.post(
+                "Perhatian: domain NS \"$ns\" adalah domain HC (slow-*). Untuk " +
+                    "APK/SSH pakai domain ns-* + PUB_SSH dari autoscript, bukan " +
+                    "slow-* + PUB_HC — kalau tidak, server menolak (gate HC)."
+            )
+        }
         killStale()
         waitPortFree(3000)
         val cands = resolverCandidates()
@@ -160,8 +179,11 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         LogBus.post(
             "SlowDNS GAGAL: tidak ada kombinasi resolver+type yang dibalas server. " +
                 "Kemungkinan: (1) server SlowDNS VPS mati — jalankan installer HC/SlowDNS " +
-                "di VPS, (2) Public Key salah (kunci unik per VPS — salin dari blok akun), " +
-                "(3) carrier memblokir UDP 53. Baris [dnstt] di atas = penyebab detail."
+                "di VPS, (2) Public Key salah (kunci unik per VPS — untuk klien SSH/APK " +
+                "pakai PUB_SSH milik domain ns-*, BUKAN PUB_HC milik domain slow-*), " +
+                "(3) carrier memblokir UDP 53, (4) glue record Cloudflare belum ada — " +
+                "tambahkan A record: ns-<nama>.<domain> → IP VPS. Baris [dnstt] di atas " +
+                "= penyebab detail."
         )
         return false
     }
@@ -184,6 +206,14 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
     private fun resolverCandidates(): List<Cand> {
         val list = mutableListOf<Cand>()
+        // DIRECT ke IP server:53 — DICOGA PALING AWAL: query tunnel dikirim
+        // PERSIS ke dnstt-server VPS tanpa rekursi, jadi tetap berfungsi walau
+        // glue record Cloudflare untuk domain NS belum ada (kejadian nyata di
+        // VPS klmpk: delegasi NS ada, A record ns-* tidak — rekursi publik
+        // buntu, kandidat carrier/8.8.8/DoH gagal 22 detik sia-sia). Semua IP
+        // dicoba (IPv4 dulu); literal IPv6 WAJIB dibungkus kurung — tanpa itu
+        // dnstt error "too many colons" (kejadian di HP dengan DNS64 carrier).
+        directServerAddr().forEach { list.add(Cand("direct $it", it)) }
         val r = entry.sdnsRes.trim()
         if (r.isNotEmpty() && r != "8.8.8.8" && r != "8.8.8.8:53") {
             val a = if (r.contains(":")) r else "$r:53"
@@ -191,13 +221,6 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         } else {
             carrierDns().forEach { list.add(Cand("carrier $it", it)) }
         }
-        // DIRECT ke IP server:53 — blok akun menyebutnya "direct ke IP server"
-        // (VPN Custom) dan HC AUTO memakai jalur yang sama. Query tunnel dikirim
-        // PERSIS ke dnstt-server VPS tanpa rekursi — berfungsi walau domain NS
-        // tidak terdelegasi ke DNS publik. Semua IP dicoba (IPv4 dulu); literal
-        // IPv6 WAJIB dibungkus kurung — tanpa itu dnstt error "too many colons"
-        // (kejadian di HP dengan DNS64 carrier: 64:ff9b::…).
-        directServerAddr().forEach { list.add(Cand("direct $it", it)) }
         list.add(Cand("publik 8.8.8.8", FALLBACK_RESOLVER))
         // DoH: query tunnel diangkut lewat HTTPS — kebal hijack/shaping UDP 53.
         list.add(Cand("doh cloudflare", "https://cloudflare-dns.com/dns-query", "doh"))
