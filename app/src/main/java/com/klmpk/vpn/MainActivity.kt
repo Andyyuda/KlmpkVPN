@@ -245,6 +245,9 @@ class MainActivity : Activity() {
             .getInt("ui_theme", 0)
         applyTheme()
 
+        // Info device + IP lokal + versi app di awal log.
+        logDeviceInfo()
+
         loadConfigs()
 
         txtLog.text = ""
@@ -256,6 +259,38 @@ class MainActivity : Activity() {
             }
         }
         handler.post(uiTick)
+    }
+
+    /** Info perangkat, IP lokal, dan versi app — tampil di awal log. */
+    private fun logDeviceInfo() {
+        val model = listOf(Build.MANUFACTURER, Build.MODEL).distinct().joinToString(" ")
+        val android = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        LogBus.post("Device: $model — $android")
+        LogBus.post("IP lokal: ${localIp()}")
+        val ver = try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            "v${pi.versionName} (${pi.longVersionCode})"
+        } catch (_: Exception) {
+            "?"
+        }
+        LogBus.post("App version: $ver")
+    }
+
+    /** IP lokal (IPv4) antarmuka aktif (Wi-Fi/data) — tanpa akses internet. */
+    private fun localIp(): String = try {
+        val nifs = java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())
+        val ips = nifs.flatMap { nif ->
+            try {
+                java.util.Collections.list(nif.inetAddresses)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }.filter { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            .map { it.hostAddress ?: "" }
+            .filter { it.isNotBlank() }
+        if (ips.isNotEmpty()) ips.joinToString(", ") else "belum ada (WiFi/data mati)"
+    } catch (_: Exception) {
+        "tidak terbaca"
     }
 
     private fun loadConfigs() {
