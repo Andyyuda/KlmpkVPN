@@ -277,9 +277,7 @@ class TunnelService : VpnService() {
             while (isRunning && hev.htproxy.TProxyService.TProxyIsRunning()) {
                 Thread.sleep(1000)
             }
-            // Penanda akhir sesi yang mencolok di log — memudahkan copy log
-            // saat ada eror (alasan/eror selalu ada di baris-baris di atasnya).
-            LogBus.post("═══ DISCONNECTED ═══ — eror/alasan ada di baris atas • tekan COPY LOG untuk salin")
+            LogBus.post("Tunnel berakhir.")
         } catch (t: Throwable) {
             LogBus.post("Fatal: ${t.message}")
         } finally {
@@ -334,7 +332,7 @@ class TunnelService : VpnService() {
     /**
      * Matikan semua engine SEKALIGUS. Dipanggil dari stopTunnel() begitu STOP
      * ditekan — termasuk saat masih fase "menghubungkan" (handshake SSH /
-     * kalibrasi SlowDNS masih jalan), supaya user tidak perlu menunggu
+     * probing SlowDNS masih jalan), supaya user tidak perlu menunggu
      * timeout/retry selesai.
      */
     private fun stopEngines() {

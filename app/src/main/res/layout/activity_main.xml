@@ -18,7 +18,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v74 (STOP kapan saja + banner VPS + share config)"
+        android:text="Owner: Andyyuda — v75 (engine v67: STOP kapan saja + banner VPS + share config)"
         android:textSize="13sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"
@@ -137,29 +137,18 @@
             android:text="PING"
             android:textStyle="bold"
             android:textColor="#FFFFFF"
-            android:textSize="13sp"/>
-
-        <Button
-            android:id="@+id/btnCopy"
-            android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_weight="1"
-            android:layout_marginStart="6dp"
-            android:backgroundTint="#805AD5"
-            android:text="COPY LOG"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"/>
+            android:textSize="14sp"/>
 
         <Button
             android:id="@+id/btnClear"
             android:layout_width="0dp"
             android:layout_height="46dp"
             android:layout_weight="1"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="8dp"
             android:backgroundTint="#4A5568"
             android:text="CLEAR LOG"
             android:textColor="#FFFFFF"
-            android:textSize="13sp"/>
+            android:textSize="14sp"/>
     </LinearLayout>
 
     <TextView
