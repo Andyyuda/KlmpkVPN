@@ -18,7 +18,7 @@
         android:id="@+id/txtSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Owner: Andyyuda — v69 (kalibrasi SlowDNS ala HC: carrier→direct→publik + cache)"
+        android:text="Owner: Andyyuda — v74 (STOP kapan saja + banner VPS + share config)"
         android:textSize="13sp"
         android:textColor="#8A93A5"
         android:paddingTop="2dp"
@@ -74,6 +74,17 @@
             android:layout_marginStart="8dp"
             android:backgroundTint="#805AD5"
             android:text="IMPORT"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"/>
+
+        <Button
+            android:id="@+id/btnShare"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="#38B2AC"
+            android:text="SHARE"
             android:textColor="#FFFFFF"
             android:textSize="13sp"/>
 

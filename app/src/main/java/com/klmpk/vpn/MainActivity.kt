@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var btnAdd: Button
     private lateinit var btnEdit: Button
     private lateinit var btnImport: Button
+    private lateinit var btnShare: Button
     private lateinit var btnDelete: Button
     private lateinit var btnStart: Button
     private lateinit var btnStop: Button
@@ -91,6 +92,7 @@ class MainActivity : Activity() {
         btnAdd = findViewById(R.id.btnAdd)
         btnEdit = findViewById(R.id.btnEdit)
         btnImport = findViewById(R.id.btnImport)
+        btnShare = findViewById(R.id.btnShare)
         btnDelete = findViewById(R.id.btnDelete)
         btnStart = findViewById(R.id.btnStart)
         btnStop = findViewById(R.id.btnStop)
@@ -113,6 +115,7 @@ class MainActivity : Activity() {
         }
         btnDelete.setOnClickListener { confirmDelete() }
         btnImport.setOnClickListener { openImportDialog() }
+        btnShare.setOnClickListener { openShareDialog() }
         btnStart.setOnClickListener { onStartClicked() }
         btnStop.setOnClickListener {
             TunnelService.requestStop()
@@ -389,7 +392,7 @@ class MainActivity : Activity() {
         input.typeface = android.graphics.Typeface.MONOSPACE
         val pad = (14 * resources.displayMetrics.density).toInt()
         input.setPadding(pad, pad, pad, pad)
-        input.hint = "vmess://... atau vless://... atau trojan://...\nss://... atau ssh://user:pass@host:port\n(bisa banyak link, satu per baris)"
+        input.hint = "klmpk://... (share dari app KLMPK — data lengkap)\nvmess://... atau vless://... atau trojan://...\nss://... atau ssh://user:pass@host:port\n(bisa banyak link, satu per baris)"
         AlertDialog.Builder(this)
             .setTitle("Import config")
             .setMessage("Tempel link dari provider/seller (vmess, vless, trojan, ss, ssh). Satu link per baris.")
@@ -406,6 +409,32 @@ class MainActivity : Activity() {
         for (line in text.lines()) {
             val l = line.trim()
             if (l.isEmpty()) continue
+            // klmpk:// = data lengkap buatan app ini (share config KLMPK → KLMPK).
+            // Isi bisa object tunggal ATAU array (share semua config).
+            if (l.startsWith("klmpk://", true)) {
+                val json = b64(l.substring(8))
+                if (json == null) {
+                    errors.add(l.take(28) + "…")
+                    continue
+                }
+                try {
+                    val trimmed = json.trim()
+                    if (trimmed.startsWith("[")) {
+                        val arr = org.json.JSONArray(trimmed)
+                        for (i in 0 until arr.length()) {
+                            configs.add(ConfigStore.fromJson(arr.getJSONObject(i)))
+                            ok++
+                        }
+                    } else {
+                        configs.add(ConfigStore.fromJson(org.json.JSONObject(trimmed)))
+                        ok++
+                    }
+                    if (firstIdx < 0) firstIdx = configs.size - 1
+                } catch (t: Throwable) {
+                    errors.add(l.take(28) + "…")
+                }
+                continue
+            }
             val c = parseLink(l)
             if (c == null) errors.add(l.take(28) + "…")
             else {
@@ -619,6 +648,138 @@ class MainActivity : Activity() {
             net = "tcp"
         )
     }
+
+    // ---------- Share config ----------
+
+    private fun openShareDialog() {
+        if (configs.isEmpty()) {
+            Toast.makeText(this, "Belum ada config untuk dibagikan", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val c = configs[selectedIndex]
+        val items = arrayOf(
+            "Config terpilih \"${c.name}\" — link standar (vmess/vless/ss/ssh)",
+            "Config terpilih \"${c.name}\" — data lengkap KLMPK (klmpk://)",
+            "SEMUA config (${configs.size}) — data lengkap KLMPK (klmpk://)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Share config")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        val link = stdLink(c)
+                        if (link == null) {
+                            Toast.makeText(this, "Format config ini tidak punya link standar", Toast.LENGTH_SHORT).show()
+                        } else {
+                            shareText(
+                                "Config KLMPK VPN — ${c.name} [${ConfigStore.modeLabel(c)}]\n$link",
+                                "Bagikan link"
+                            )
+                        }
+                    }
+                    1 -> shareText(
+                        "Config KLMPK VPN — ${c.name} [${ConfigStore.modeLabel(c)}]\n" +
+                            "Import di app KLMPK VPN: IMPORT → tempel link di bawah:\n${klmpkLink(listOf(c))}",
+                        "Bagikan config"
+                    )
+                    else -> shareText(
+                        "Config KLMPK VPN — ${configs.size} config\n" +
+                            "Import di app KLMPK VPN: IMPORT → tempel link di bawah:\n${klmpkLink(configs)}",
+                        "Bagikan semua config"
+                    )
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun shareText(text: String, title: String) {
+        try {
+            val i = Intent(Intent.ACTION_SEND)
+            i.type = "text/plain"
+            i.putExtra(Intent.EXTRA_SUBJECT, "Config KLMPK VPN")
+            i.putExtra(Intent.EXTRA_TEXT, text)
+            startActivity(Intent.createChooser(i, title))
+        } catch (t: Throwable) {
+            Toast.makeText(this, "Tidak ada app untuk membagikan", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Link standar per protokol — bisa diimport oleh app tunnel lain juga. */
+    private fun stdLink(c: ConfigStore.UserConfig): String? = try {
+        val frag = if (c.name.isNotEmpty())
+            "#" + java.net.URLEncoder.encode(c.name, "UTF-8") else ""
+        when (c.proto) {
+            "vmess" -> {
+                val o = org.json.JSONObject()
+                o.put("ps", c.name)
+                o.put("add", c.host)
+                o.put("port", c.port)
+                o.put("id", c.user)
+                o.put("aid", c.aid.ifEmpty { "0" })
+                o.put("net", c.net.ifEmpty { "ws" })
+                o.put("path", c.v2Path)
+                o.put("host", c.hostHeader)
+                o.put("tls", if (c.tls) "tls" else "")
+                if (c.sni.isNotEmpty()) o.put("sni", c.sni)
+                if (c.slowDns) {
+                    o.put("slowdns", c.nsDomain)
+                    o.put("slowdnskey", c.pubKey)
+                }
+                "vmess://" + b64e(o.toString())
+            }
+            "vless", "trojan" -> {
+                val q = StringBuilder()
+                q.append("type=").append(c.net.ifEmpty { "tcp" })
+                q.append("&security=").append(
+                    when {
+                        c.pbk.isNotEmpty() -> "reality"
+                        c.tls -> "tls"
+                        else -> "none"
+                    }
+                )
+                if (c.sni.isNotEmpty()) q.append("&sni=").append(urlEncode(c.sni))
+                if (c.v2Path.isNotEmpty()) q.append("&path=").append(urlEncode(c.v2Path))
+                if (c.hostHeader.isNotEmpty()) q.append("&host=").append(urlEncode(c.hostHeader))
+                if (c.flow.isNotEmpty()) q.append("&flow=").append(urlEncode(c.flow))
+                if (c.pbk.isNotEmpty()) q.append("&pbk=").append(urlEncode(c.pbk))
+                if (c.sid.isNotEmpty()) q.append("&sid=").append(urlEncode(c.sid))
+                if (c.fp.isNotEmpty()) q.append("&fp=").append(urlEncode(c.fp))
+                if (c.alpn.isNotEmpty()) q.append("&alpn=").append(urlEncode(c.alpn))
+                if (c.slowDns) {
+                    q.append("&slowdns=").append(urlEncode(c.nsDomain))
+                    q.append("&slowdnskey=").append(urlEncode(c.pubKey))
+                }
+                "${c.proto}://${urlEncode(c.user)}@${c.host}:${c.port}?$q$frag"
+            }
+            "ss" -> {
+                val cred = b64e("${c.method}:${c.user}")
+                "ss://$cred@${c.host}:${c.port}$frag"
+            }
+            // ssh & ssl diexport sebagai ssh:// — mode SSL/SNI perlu diatur ulang
+            // manual di klien lain (link ssh:// standar tidak menyimpan flag SSL).
+            "ssh", "ssl" ->
+                "ssh://${urlEncode(c.user)}:${urlEncode(c.pass)}@${c.host}:${c.port}$frag"
+            else -> null
+        }
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** klmpk:// = base64(JSON) semua field — share KLMPK → KLMPK, tidak ada field hilang. */
+    private fun klmpkLink(list: List<ConfigStore.UserConfig>): String {
+        val arr = org.json.JSONArray()
+        for (c in list) arr.put(ConfigStore.toJson(c))
+        return "klmpk://" + b64e(arr.toString())
+    }
+
+    private fun b64e(s: String): String =
+        android.util.Base64.encodeToString(
+            s.toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+        )
+
+    private fun urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
     // ---------- Ping (ala 1FTunnel) ----------
 

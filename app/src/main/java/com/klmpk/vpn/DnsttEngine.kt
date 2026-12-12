@@ -105,6 +105,16 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     var ready = false
         private set
 
+    // Flag STOP: begitu true, kalibrasi/probe/reconnect langsung dibatalkan —
+    // tombol STOP harus selalu bisa menghentikan fase "menghubungkan" tanpa
+    // menunggu sweep kandidat resolver selesai (bisa menit-menit).
+    @Volatile
+    private var stopped = false
+
+    // Semua proses dnstt yang sedang jalan (kalibrasi + utama) — STOP mematikan
+    // semuanya sekaligus, bukan hanya proses utama.
+    private val inflight = java.util.Collections.synchronizedList(ArrayList<Process>())
+
     // Ring buffer log dnstt — dimuat ulang ke LogBus saat proses mati supaya
     // penyebabnya (panic dsb.) kelihatan.
     private val logRing = ArrayDeque<String>()
@@ -139,6 +149,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         }
         killStale()
         waitPortFree(3000)
+        if (stopped) return false
         val cands = resolverCandidates()
         LogBus.post("SlowDNS kalibrasi ala HC — kandidat resolver: " +
             cands.joinToString(" → ") { it.label })
@@ -153,6 +164,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 return true
             }
             kill(p ?: return false)
+            if (stopped) return false
             clearCache(ns)
             LogBus.post("Kalibrasi tersimpan tidak berlaku lagi — kalibrasi ulang…")
             killStale()
@@ -161,8 +173,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
         // 2) Kalibrasi penuh: sweep kandidat resolver, race 4 type per kandidat.
         for (cand in cands) {
+            if (stopped) return false
             LogBus.post("Kalibrasi ${cand.label}: menguji 4 record type bersamaan…")
             val win = raceCandidate(bin.absolutePath, cand, ns, pub)
+            if (stopped) return false
             if (win == null) {
                 LogBus.post("Kalibrasi ${cand.label}: tidak ada type yang dibalas server — kandidat berikutnya")
                 killStale()
@@ -178,8 +192,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 return true
             }
             kill(p)
+            if (stopped) return false
         }
 
+        if (stopped) return false
         LogBus.post(
             "SlowDNS GAGAL: tidak ada kombinasi resolver+type yang dibalas server. " +
                 "Kemungkinan: (1) server SlowDNS VPS mati — jalankan installer HC/SlowDNS " +
@@ -283,6 +299,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         }.filterNotNull()
         val deadline = System.currentTimeMillis() + RACE_MS
         while (winner.get() == null && System.currentTimeMillis() < deadline) {
+            if (stopped) break
             if (procs.all { !it.isAlive } && winner.get() == null) break
             Thread.sleep(200)
         }
@@ -312,6 +329,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             LogBus.post("Gagal menjalankan dnstt-client ($type): ${t.message}")
             return null
         }
+        inflight.add(pr)
         // BACA output binary — tanpa ini kita buta soal alasan exit, dan
         // pipe penuh bisa membekukan proses. Baris penting → LogBus.
         Thread({
@@ -388,6 +406,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     private fun probe(p: Process, port: Int): Boolean {
         val deadline = System.currentTimeMillis() + PROBE_MS
         while (System.currentTimeMillis() < deadline) {
+            if (stopped) return false
             if (!p.isAlive) {
                 dumpTail("exit")
                 return false
@@ -491,7 +510,16 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     }
 
     fun stop() {
+        stopped = true
         ready = false
+        // Matikan SEMUA proses yang masih jalan (kalibrasi + utama) supaya STOP
+        // tidak menunggu loop reconnect/kalibrasi selesai.
+        val snapshot = synchronized(inflight) { inflight.toList() }
+        for (p in snapshot) {
+            try { p.destroy() } catch (_: Exception) {}
+            try { p.destroyForcibly() } catch (_: Exception) {}
+        }
+        synchronized(inflight) { inflight.clear() }
         try { process?.destroy() } catch (_: Exception) {}
         try { process?.destroyForcibly() } catch (_: Exception) {}
         process = null
@@ -500,6 +528,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     private fun kill(p: Process) {
         try { p.destroy() } catch (_: Exception) {}
         try { p.destroyForcibly() } catch (_: Exception) {}
+        inflight.remove(p)
     }
 
     private fun exitOf(p: Process): String = try {

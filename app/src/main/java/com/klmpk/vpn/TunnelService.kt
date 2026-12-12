@@ -176,6 +176,11 @@ class TunnelService : VpnService() {
                 Thread.sleep(100)
                 wait += 100
             }
+            // Sesi baru mulai dari nol: reset flag STOP lama. Tanpa ini, STOP
+            // yang ditekan saat belum konek menyisakan stopRequested=true dan
+            // tombol STOP sesi berikutnya mati (compareAndSet gagal) — bug
+            // "tidak bisa stop kapan saja".
+            stopRequested.set(false)
             acquireWakeLock()
             LogBus.post("Mode: ${entry.modeLabel} → ${entry.serverIP}:${entry.serverPort}")
             if (entry.proto == "ssh") LogBus.post("Akun: ${entry.user}")
@@ -188,8 +193,12 @@ class TunnelService : VpnService() {
                 val d = DnsttEngine(applicationContext, entry)
                 dnsttEngine = d
                 if (!d.start()) {
-                    LogBus.post("SlowDNS engine gagal — tunnel dihentikan.")
-                    stopTunnel()
+                    // Kalau ini karena STOP ditekan, jangan tulis pesan "gagal"
+                    // — prosesnya memang sengaja dibatalkan user.
+                    if (!stopRequested.get()) {
+                        LogBus.post("SlowDNS engine gagal — tunnel dihentikan.")
+                        stopTunnel()
+                    }
                     return
                 }
             }
@@ -208,8 +217,12 @@ class TunnelService : VpnService() {
                 }
             }
             if (!engineReady) {
-                LogBus.post("Engine gagal — tunnel dihentikan.")
-                stopTunnel()
+                // stopRequested = user membatalkan via STOP — pesan eror tidak
+                // perlu (sudah ada "STOP — tunnel dimatikan." dari stopTunnel).
+                if (!stopRequested.get()) {
+                    LogBus.post("Engine gagal — tunnel dihentikan.")
+                    stopTunnel()
+                }
                 return
             }
 
@@ -318,9 +331,24 @@ class TunnelService : VpnService() {
           log-level: warn
     """.trimIndent()
 
+    /**
+     * Matikan semua engine SEKALIGUS. Dipanggil dari stopTunnel() begitu STOP
+     * ditekan — termasuk saat masih fase "menghubungkan" (handshake SSH /
+     * kalibrasi SlowDNS masih jalan), supaya user tidak perlu menunggu
+     * timeout/retry selesai.
+     */
+    private fun stopEngines() {
+        try { sshEngine?.stop() } catch (_: Exception) {}
+        try { xrayEngine?.stop() } catch (_: Exception) {}
+        try { dnsttEngine?.stop() } catch (_: Exception) {}
+    }
+
     private fun stopTunnel() {
         isRunning = false
         Thread {
+            // Prioritas pertama: bunuh engine (SSH/Xray/SlowDNS) — juga saat
+            // belum konek. Ini kunci fix "STOP tidak bisa saat auto reconnect".
+            stopEngines()
             try {
                 if (hev.htproxy.TProxyService.TProxyIsRunning()) {
                     // Native: quit() + pthread_join — balik hanya setelah event
@@ -351,9 +379,7 @@ class TunnelService : VpnService() {
 
     private fun cleanup() {
         releaseWakeLock()
-        try { sshEngine?.stop() } catch (_: Exception) {}
-        try { xrayEngine?.stop() } catch (_: Exception) {}
-        try { dnsttEngine?.stop() } catch (_: Exception) {}
+        stopEngines()
         sshEngine = null
         xrayEngine = null
         dnsttEngine = null

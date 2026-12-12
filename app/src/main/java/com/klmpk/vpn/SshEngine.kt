@@ -47,6 +47,13 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
     private var udpSocket: DatagramSocket? = null
     private var udpReplyPort = 0
 
+    // Socket handshake SSH (dibuat tunnelFactory, dipakai JSch saat connect).
+    // Disimpan supaya STOP bisa menutupnya: JSch yang sedang menunggu banner
+    // server langsung gagal → fase "menghubungkan" bisa dibatalkan kapan saja,
+    // tidak perlu menunggu timeout 20-90 detik.
+    @Volatile
+    private var handSocket: Socket? = null
+
     fun start() {
         running.set(true)
         Thread({
@@ -72,6 +79,7 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
     fun stop() {
         running.set(false)
         ready = false
+        try { handSocket?.close() } catch (_: Exception) {}
         try { tcpServer?.close() } catch (_: Exception) {}
         try { udpSocket?.close() } catch (_: Exception) {}
         try { session?.disconnect() } catch (_: Exception) {}
@@ -126,10 +134,12 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         val variants = usernameVariants()
         var lastEx: Exception? = null
         for ((i, u) in variants.withIndex()) {
+            if (!running.get()) throw IOException("Dibatalkan oleh user")
             try {
                 if (i > 0) LogBus.post("Username '${variants[0]}' ditolak — mencoba username '$u'…")
                 return connectAs(u)
             } catch (e: com.jcraft.jsch.JSchException) {
+                if (!running.get()) throw IOException("Dibatalkan oleh user")
                 lastEx = e
                 val msg = e.message ?: ""
                 if (msg.contains("Auth fail", true) || msg.contains("auth fail", true)) {
@@ -185,6 +195,14 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         } finally {
             done.set(true)
         }
+        if (!running.get()) {
+            // STOP ditekan di tengah handshake — jangan pakai session ini.
+            try { s.disconnect() } catch (_: Exception) {}
+            throw IOException("Dibatalkan oleh user")
+        }
+        // Banner asli dari VPS: versi SSH server, persis seperti yang muncul
+        // saat `ssh user@ip` manual (mis. "SSH-2.0-OpenSSH_8.4p1 Ubuntu-...").
+        LogBus.post("Banner VPS: ${s.serverVersion}")
         return s
     }
 
@@ -196,7 +214,13 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
             override fun promptPassword(message: String?): Boolean = true
             override fun promptPassphrase(message: String?): Boolean = true
             override fun promptYesNo(message: String?): Boolean = true
-            override fun showMessage(message: String?) {}
+            // SSH_MSG_USERAUTH_BANNER — teks banner login asli dari VPS
+            // (isi /etc/issue.net atau banner sshd), tampilkan di log.
+            override fun showMessage(message: String?) {
+                message?.takeIf { it.isNotBlank() }?.let {
+                    LogBus.post("Banner VPS: ${it.trim()}")
+                }
+            }
             override fun promptKeyboardInteractive(
                 destination: String?, name: String?, instruction: String?,
                 prompts: Array<out String>?, echo: BooleanArray?
@@ -490,7 +514,9 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
             s.tcpNoDelay = true
             LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
             s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
-            return if (entry.isSSL) wrapTls(s) else s
+            val sock = if (entry.isSSL) wrapTls(s) else s
+            handSocket = sock
+            return sock
         }
         val proxyOn = entry.proxyIP.isNotEmpty() && entry.proxyPort.toIntOrNull() != null
         val payOn = entry.payload.isNotEmpty()
@@ -512,7 +538,9 @@ class SshEngine(private val entry: ServerEntry, private val socksPort: Int) {
         } else if (proxyOn) {
             sendProxyConnect(s)
         }
-        return if (entry.isSSL) wrapTls(s) else s
+        val sock = if (entry.isSSL) wrapTls(s) else s
+        handSocket = sock
+        return sock
     }
 
     private fun sendPayload(s: Socket, connHost: String, connPort: Int) {
