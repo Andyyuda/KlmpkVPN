@@ -1102,7 +1102,8 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun drawable(id: Int): android.graphics.drawable.Drawable = getDrawable(id)
+    private fun drawable(id: Int): android.graphics.drawable.Drawable =
+        getDrawable(id) ?: android.graphics.drawable.ColorDrawable(0)
 
     // ---------- Log berwarna (ala app inject) ----------
 
