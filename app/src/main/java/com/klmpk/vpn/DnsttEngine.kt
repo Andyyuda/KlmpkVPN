@@ -217,6 +217,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                     val head = ByteArray(16)
                     var n = 0
                     while (n < 4 && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
+                        if (cancelled) return false
                         try {
                             val r = s.getInputStream().read(head, n, head.size - n)
                             if (r < 0) break
@@ -240,6 +241,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                     val buf = ByteArray(64)
                     var n = 0
                     while (n < 5 && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
+                        if (cancelled) return false
                         try {
                             val r = s.getInputStream().read(buf, n, buf.size - n)
                             if (r < 0) break

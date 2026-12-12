@@ -26,7 +26,7 @@
             android:id="@+id/txtVersion"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="v64"
+            android:text="v76"
             android:textSize="11sp"
             android:textStyle="bold"
             android:textColor="#38C172"
@@ -310,10 +310,23 @@
             android:layout_marginTop="4dp">
 
             <Button
+                android:id="@+id/btnShare"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_dark"
+                android:backgroundTint="#38B2AC"
+                android:text="SHARE"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"/>
+
+            <Button
                 android:id="@+id/btnPingNow"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
                 android:layout_weight="1"
+                android:layout_marginStart="8dp"
                 android:stateListAnimator="@null"
                 android:background="@drawable/bg_btn_dark"
                 android:text="PING SEKARANG"

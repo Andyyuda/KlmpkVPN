@@ -236,4 +236,76 @@ object ConfigStore {
         o.put("Custom", "false")
         return ServerEntry(o)
     }
+
+    // ---------- Share config (klmpk:// — data lengkap, round-trip sempurna) ----------
+
+    /** Semua field config → JSON (dipakai share & import). */
+    fun toJson(c: UserConfig): JSONObject = JSONObject()
+        .put("id", c.id)
+        .put("name", c.name)
+        .put("proto", c.proto)
+        .put("host", c.host)
+        .put("port", c.port)
+        .put("user", c.user)
+        .put("pass", c.pass)
+        .put("sni", c.sni)
+        .put("useCustom", c.useCustom)
+        .put("payload", c.payload)
+        .put("proxyIP", c.proxyIP)
+        .put("proxyPort", c.proxyPort)
+        .put("v2Path", c.v2Path)
+        .put("hostHeader", c.hostHeader)
+        .put("net", c.net)
+        .put("aid", c.aid)
+        .put("tls", c.tls)
+        .put("flow", c.flow)
+        .put("pbk", c.pbk)
+        .put("sid", c.sid)
+        .put("fp", c.fp)
+        .put("alpn", c.alpn)
+        .put("method", c.method)
+        .put("xUser", c.xUser)
+        .put("slowDns", c.slowDns)
+        .put("nsDomain", c.nsDomain)
+        .put("pubKey", c.pubKey)
+        .put("dnsResolver", c.dnsResolver)
+        .put("sdnsStyle", c.sdnsStyle)
+        .put("hcNs", c.hcNs)
+        .put("hcPub", c.hcPub)
+        .put("hcRes", c.hcRes)
+
+    fun fromJson(o: JSONObject): UserConfig = UserConfig(
+        id = o.optLong("id", System.currentTimeMillis()),
+        name = o.optString("name", "config"),
+        proto = o.optString("proto", "ssh"),
+        host = o.optString("host"),
+        port = o.optString("port"),
+        user = o.optString("user"),
+        pass = o.optString("pass"),
+        sni = o.optString("sni"),
+        useCustom = o.optBoolean("useCustom", false),
+        payload = o.optString("payload"),
+        proxyIP = o.optString("proxyIP"),
+        proxyPort = o.optString("proxyPort"),
+        v2Path = o.optString("v2Path"),
+        hostHeader = o.optString("hostHeader"),
+        net = o.optString("net", "ws").ifEmpty { "ws" },
+        aid = o.optString("aid", "0").ifEmpty { "0" },
+        tls = o.optBoolean("tls", false),
+        flow = o.optString("flow"),
+        pbk = o.optString("pbk"),
+        sid = o.optString("sid"),
+        fp = o.optString("fp"),
+        alpn = o.optString("alpn"),
+        method = o.optString("method"),
+        xUser = o.optString("xUser"),
+        slowDns = o.optBoolean("slowDns", false),
+        nsDomain = o.optString("nsDomain"),
+        pubKey = o.optString("pubKey"),
+        dnsResolver = o.optString("dnsResolver"),
+        sdnsStyle = o.optString("sdnsStyle").ifEmpty { "1ft" },
+        hcNs = o.optString("hcNs"),
+        hcPub = o.optString("hcPub"),
+        hcRes = o.optString("hcRes")
+    )
 }

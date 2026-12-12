@@ -54,6 +54,13 @@ class SshEngine(
     private var udpSocket: DatagramSocket? = null
     private var udpReplyPort = 0
 
+    // Socket handshake SSH (dibuat tunnelFactory, dipakai JSch saat connect).
+    // Disimpan supaya STOP/DISCONNECT bisa menutupnya: JSch yang sedang
+    // menunggu banner server langsung gagal → fase "menghubungkan" bisa
+    // dibatalkan kapan saja, tidak perlu menunggu timeout 20 detik.
+    @Volatile
+    private var handSocket: Socket? = null
+
     // Cache jawaban DNS (query → jawaban, TTL 120s) — query berulang
     // dijawab lokal tanpa membuka channel SSH baru.
     private val dnsCache =
@@ -85,6 +92,7 @@ class SshEngine(
     fun stop() {
         running.set(false)
         ready = false
+        try { handSocket?.close() } catch (_: Exception) {}
         try { tcpServer?.close() } catch (_: Exception) {}
         try { udpSocket?.close() } catch (_: Exception) {}
         try { session?.disconnect() } catch (_: Exception) {}
@@ -93,6 +101,11 @@ class SshEngine(
 
     private fun runLoop() {
         val s = connect()
+        // STOP ditekan di tengah handshake — jangan pakai session ini.
+        if (!running.get()) {
+            try { s.disconnect() } catch (_: Exception) {}
+            return
+        }
         session = s
 
         val tcp = ServerSocket()
@@ -148,10 +161,33 @@ class SshEngine(
         s.setServerAliveCountMax(6)
         s.setTimeout(0)
         s.setSocketFactory(tunnelFactory())
+        // UserInfo: jawab prompt keyboard-interactive dengan password, dan
+        // tampilkan SSH_MSG_USERAUTH_BANNER — teks banner login asli dari VPS
+        // (isi /etc/issue.net atau banner sshd) langsung muncul di log.
+        s.setUserInfo(kwUserInfo(entry.pass))
         LogBus.post("Menghubungkan SSH ${entry.serverIP}:${entry.connectPort}…")
         s.connect(20000)
         return s
     }
+
+    /** UserInfo untuk keyboard-interactive: jawab semua prompt dengan password. */
+    private fun kwUserInfo(pass: String): com.jcraft.jsch.UserInfo =
+        object : com.jcraft.jsch.UserInfo, com.jcraft.jsch.UIKeyboardInteractive {
+            override fun getPassphrase(): String = pass
+            override fun getPassword(): String = pass
+            override fun promptPassword(message: String?): Boolean = true
+            override fun promptPassphrase(message: String?): Boolean = true
+            override fun promptYesNo(message: String?): Boolean = true
+            override fun showMessage(message: String?) {
+                message?.takeIf { it.isNotBlank() }?.let {
+                    LogBus.post("Banner VPS: ${it.trim()}")
+                }
+            }
+            override fun promptKeyboardInteractive(
+                destination: String?, name: String?, instruction: String?,
+                prompts: Array<out String>?, echo: BooleanArray?
+            ): Array<out String>? = arrayOf(pass)
+        }
 
     // ---------- SOCKS5 ----------
 
@@ -432,9 +468,17 @@ class SshEngine(
             // hilang). rawPin pra-TLS sudah dibuang di wrapTls.
             // Mode SSH WS/WSS: WebSocketSocket menyediakan stream decode
             // frame-nya sendiri.
-            override fun getInputStream(socket: Socket): InputStream =
-                if (socket is WebSocketSocket) socket.getInputStream()
-                else (rawPin ?: socket.getInputStream())
+            override fun getInputStream(socket: Socket): InputStream {
+                val base: InputStream =
+                    if (socket is WebSocketSocket) socket.getInputStream()
+                    else (rawPin ?: socket.getInputStream())
+                // Banner SSH server ("SSH-2.0-…") diselipkan transparan —
+                // tampil di log untuk semua mode (langsung, SSL, WS/WSS,
+                // SlowDNS), seperti app inject pada umumnya.
+                return if (bannerShown.compareAndSet(false, true))
+                    BannerPeekInputStream(base) { b -> LogBus.post("Banner server: $b") }
+                else base
+            }
 
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
         }
@@ -457,7 +501,9 @@ class SshEngine(
             s.tcpNoDelay = true
             LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
             s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
-            return if (entry.isSSL) wrapTls(s) else s
+            val sock = if (entry.isSSL) wrapTls(s) else s
+            handSocket = sock
+            return sock
         }
         // Jalur khusus HC "SSH via Xray": SSH menyambung lewat SOCKS5 outbound
         // Xray yang dinyalakan TunnelService di 127.0.0.1:upstreamSocksPort.
@@ -472,6 +518,7 @@ class SshEngine(
             )
             s.connect(InetSocketAddress("127.0.0.1", upstreamSocksPort), 15000)
             socks5Connect(s, entry.serverIP, entry.connectPort)
+            handSocket = s
             return s
         }
         val proxyOn = entry.proxyIP.isNotEmpty() && entry.proxyPort.toIntOrNull() != null
@@ -499,7 +546,9 @@ class SshEngine(
                 rawPin = null
                 val tls = wrapTls(t)
                 sendPayload(tls, tHost, tPort)
-                return if (entry.sshWs) wsHandshake(tls) else tls
+                val hc = if (entry.sshWs) wsHandshake(tls) else tls
+                handSocket = hc
+                return hc
             } catch (t: Throwable) {
                 LogBus.post(
                     "Urutan HC gagal (${t.message?.take(80)}) — fallback urutan " +
@@ -527,7 +576,9 @@ class SshEngine(
         val sock: Socket = if (entry.isSSL) wrapTls(s) else s
         // Jalur khusus HC "SSH WS/WSS": setelah TCP (+payload/proxy) dan TLS
         // (untuk WSS), naikkan layer WebSocket sebelum handshake SSH.
-        return if (entry.sshWs) wsHandshake(sock) else sock
+        val fin = if (entry.sshWs) wsHandshake(sock) else sock
+        handSocket = fin
+        return fin
     }
 
     /** SOCKS5 CONNECT ke target lewat upstream Xray (tanpa auth). */
@@ -894,6 +945,53 @@ class SshEngine(
             }
         }
         rawPin = pin
+    }
+
+    // Banner SSH server ditangkap sekali per sesi dan ditampilkan di log —
+    // transparan bagi JSch, semua mode.
+    private val bannerShown = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * InputStream transparan yang menangkap baris pertama yang diawali
+     * "SSH-" (banner versi server, mis. "SSH-2.0-OpenSSH_8.9p1") lalu
+     * menampilkannya di log. Semua byte tetap diteruskan utuh — JSch tidak
+     * merasakan wrapper ini. Berhenti mencari setelah banner ditemukan atau
+     * >512 byte tanpa baris "SSH-" (mis. ada sisa byte HTTP di depan).
+     */
+    private class BannerPeekInputStream(
+        src: InputStream,
+        private val onBanner: (String) -> Unit
+    ) : java.io.FilterInputStream(src) {
+
+        private val cap = java.io.ByteArrayOutputStream(256)
+        private var peeking = true
+
+        override fun read(): Int {
+            val b = super.read()
+            if (peeking && b >= 0) feed(b.toByte())
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (peeking && n > 0) for (i in 0 until n) feed(b[off + i])
+            return n
+        }
+
+        private fun feed(byte: Byte) {
+            cap.write(byte.toInt())
+            val buf = cap.toByteArray()
+            if (buf.isNotEmpty() && buf[buf.size - 1] == 10.toByte()) {
+                val line = String(buf, Charsets.ISO_8859_1).trim()
+                cap.reset()
+                if (line.startsWith("SSH-")) {
+                    peeking = false
+                    onBanner(line.take(80))
+                }
+                return
+            }
+            if (cap.size() > 512) peeking = false
+        }
     }
 
     private fun wrapTls(raw: Socket): Socket {
