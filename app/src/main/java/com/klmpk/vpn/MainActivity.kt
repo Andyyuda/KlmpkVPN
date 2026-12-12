@@ -88,6 +88,26 @@ class MainActivity : Activity() {
     private lateinit var txtLog: TextView
     private lateinit var scLog: ScrollView
 
+    // Drawer samping + tema
+    private lateinit var btnMenu: TextView
+    private lateinit var txtTitle: TextView
+    private lateinit var rootBg: View
+    private lateinit var cardServer: View
+    private lateinit var cardStatus: View
+    private lateinit var cardLog: View
+    private lateinit var scrim: View
+    private lateinit var drawer: View
+    private lateinit var themeList: LinearLayout
+    private lateinit var txtVersion: TextView
+    private lateinit var txtSub: TextView
+    private lateinit var lblServer: TextView
+    private lateinit var lblDurasi: TextView
+    private lateinit var lblPing: TextView
+    private lateinit var lblDl: TextView
+    private lateinit var lblUl: TextView
+    private lateinit var lblLog: TextView
+    private var themeIndex = 0
+
     // statistik sesi: counter RX/TX detik lalu + ping manual terakhir
     private var lastRx = 0L
     private var lastTx = 0L
@@ -159,6 +179,27 @@ class MainActivity : Activity() {
         txtUl = findViewById(R.id.txtUl)
         txtLog = findViewById(R.id.txtLog)
         scLog = findViewById(R.id.scLog)
+        btnMenu = findViewById(R.id.btnMenu)
+        txtTitle = findViewById(R.id.txtTitle)
+        rootBg = findViewById(R.id.rootBg)
+        cardServer = findViewById(R.id.cardServer)
+        cardStatus = findViewById(R.id.cardStatus)
+        cardLog = findViewById(R.id.cardLog)
+        scrim = findViewById(R.id.scrim)
+        drawer = findViewById(R.id.drawer)
+        themeList = findViewById(R.id.themeList)
+        txtVersion = findViewById(R.id.txtVersion)
+        txtSub = findViewById(R.id.txtSub)
+        lblServer = findViewById(R.id.lblServer)
+        lblDurasi = findViewById(R.id.lblDurasi)
+        lblPing = findViewById(R.id.lblPing)
+        lblDl = findViewById(R.id.lblDl)
+        lblUl = findViewById(R.id.lblUl)
+        lblLog = findViewById(R.id.lblLog)
+        lblDrawerConfig = findViewById(R.id.lblDrawerConfig)
+        lblDrawerTools = findViewById(R.id.lblDrawerTools)
+        lblDrawerTheme = findViewById(R.id.lblDrawerTheme)
+        txtDrawerSub = findViewById(R.id.txtDrawerSub)
 
         btnAdd.setOnClickListener { openConfigDialog(-1) }
         btnEdit.setOnClickListener {
@@ -194,6 +235,15 @@ class MainActivity : Activity() {
             LogBus.clear()
             txtLog.text = "Log dibersihkan.\n"
         }
+
+        // ===== Drawer samping: menu & ganti tema =====
+        btnMenu.setOnClickListener { openDrawer() }
+        scrim.setOnClickListener { closeDrawer() }
+
+        // Tema tersimpan — terapkan sebelum UI tampil.
+        themeIndex = getSharedPreferences("klmpk_state", MODE_PRIVATE)
+            .getInt("ui_theme", 0)
+        applyTheme()
 
         loadConfigs()
 
@@ -913,6 +963,147 @@ class MainActivity : Activity() {
 
     private fun urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
+    // ---------- Drawer samping: buka/tutup + ganti tema ----------
+
+    private fun openDrawer() {
+        drawer.visibility = View.VISIBLE
+        scrim.visibility = View.VISIBLE
+        drawer.animate().translationX(0f).setDuration(180).start()
+    }
+
+    private fun closeDrawer() {
+        drawer.animate()
+            .translationX(-drawer.width.toFloat())
+            .setDuration(180)
+            .withEndAction {
+                drawer.visibility = View.GONE
+                scrim.visibility = View.GONE
+            }.start()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (drawer.visibility == View.VISIBLE) closeDrawer() else super.onBackPressed()
+    }
+
+    /** Definisi tema: warna aksen + latar + teks. 5 gelap + 1 terang. */
+    private class ThemeDef(
+        val name: String,
+        val accent: Int,     // judul, tombol CONNECT, status, ping
+        val accentAlt: Int,  // nilai download/upload
+        val pageBg: Int,     // latar halaman
+        val cardBg: Int,     // kartu + drawer
+        val textMain: Int,   // teks utama
+        val textSub: Int,    // label kecil
+        val logText: Int     // teks log
+    )
+
+    private val THEMES = listOf(
+        ThemeDef(
+            "Hijau Klasik", 0xFF38C172.toInt(), 0xFF7BC96F.toInt(),
+            0xFF0E1116.toInt(), 0xFF161C26.toInt(),
+            0xFFE6E9EF.toInt(), 0xFF8A93A5.toInt(), 0xFFC7CFDD.toInt()
+        ),
+        ThemeDef(
+            "Biru Laut", 0xFF2D9CDB.toInt(), 0xFF5BA8D0.toInt(),
+            0xFF0B1420.toInt(), 0xFF14202E.toInt(),
+            0xFFE6E9EF.toInt(), 0xFF8A93A5.toInt(), 0xFFC7CFDD.toInt()
+        ),
+        ThemeDef(
+            "Ungu Neon", 0xFFA78BFA.toInt(), 0xFFC084FC.toInt(),
+            0xFF120B1E.toInt(), 0xFF1C1430.toInt(),
+            0xFFEDE9F8.toInt(), 0xFF9A8FB0.toInt(), 0xFFD9D2EE.toInt()
+        ),
+        ThemeDef(
+            "Merah Mars", 0xFFEF5350.toInt(), 0xFFE8A0A0.toInt(),
+            0xFF160C0C.toInt(), 0xFF241414.toInt(),
+            0xFFF6E8E8.toInt(), 0xFFA58C8C.toInt(), 0xFFE3CFCF.toInt()
+        ),
+        ThemeDef(
+            "Cyan Listrik", 0xFF00E5FF.toInt(), 0xFF38B2AC.toInt(),
+            0xFF0A1416.toInt(), 0xFF102024.toInt(),
+            0xFFE4F3F5.toInt(), 0xFF7FA0A6.toInt(), 0xFFC4DFE3.toInt()
+        ),
+        ThemeDef(
+            "Terang Bersih", 0xFF1E9E55.toInt(), 0xFF2D9CDB.toInt(),
+            0xFFF2F5F9.toInt(), 0xFFFFFFFF.toInt(),
+            0xFF17202A.toInt(), 0xFF5A6472.toInt(), 0xFF2A3340.toInt()
+        )
+    )
+
+    /** Terapkan tema ke semua warna UI (dipanggil saat pilih tema di drawer). */
+    private fun applyTheme() {
+        val t = THEMES[themeIndex]
+        rootBg.background.mutate().setTint(t.pageBg)
+        cardServer.background.mutate().setTint(t.cardBg)
+        cardStatus.background.mutate().setTint(t.cardBg)
+        cardLog.background.mutate().setTint(t.cardBg)
+        drawer.background.mutate().setTint(t.cardBg)
+        txtTitle.setTextColor(t.accent)
+        txtSub.setTextColor(t.textSub)
+        txtVersion.setTextColor(t.accent)
+        btnMenu.setTextColor(t.textMain)
+        txtStatus.setTextColor(t.accent)
+        txtDurasi.setTextColor(t.textMain)
+        txtPing.setTextColor(t.accent)
+        txtDl.setTextColor(t.accentAlt)
+        txtUl.setTextColor(t.accentAlt)
+        txtLog.setTextColor(t.logText)
+        lblServer.setTextColor(t.textSub)
+        lblDurasi.setTextColor(t.textSub)
+        lblPing.setTextColor(t.textSub)
+        lblDl.setTextColor(t.textSub)
+        lblUl.setTextColor(t.textSub)
+        lblLog.setTextColor(t.textSub)
+        lblDrawerConfig.setTextColor(t.textSub)
+        lblDrawerTools.setTextColor(t.textSub)
+        lblDrawerTheme.setTextColor(t.textSub)
+        txtDrawerSub.setTextColor(t.textSub)
+        btnConnect.background.mutate().setTint(t.accent)
+        btnConnect.setTextColor(0xFFFFFFFF.toInt())
+        buildThemeMenu()
+    }
+
+    private lateinit var lblDrawerConfig: TextView
+    private lateinit var lblDrawerTools: TextView
+    private lateinit var lblDrawerTheme: TextView
+    private lateinit var txtDrawerSub: TextView
+
+    /** Baris pilihan tema di drawer: titik warna + nama + tanda ✓ tema aktif. */
+    private fun buildThemeMenu() {
+        val selected = themeIndex
+        themeList.removeAllViews()
+        THEMES.forEachIndexed { i, t ->
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = android.view.Gravity.CENTER_VERTICAL
+            row.setPadding(dp(6), dp(10), dp(6), dp(10))
+            row.setOnClickListener {
+                themeIndex = i
+                getSharedPreferences("klmpk_state", MODE_PRIVATE)
+                    .edit().putInt("ui_theme", i).apply()
+                applyTheme()
+            }
+            val dot = View(this)
+            dot.layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).also {
+                it.marginEnd = dp(10)
+            }
+            dot.background = drawable(R.drawable.bg_dot)
+            dot.background.mutate().setTint(t.accent)
+            row.addView(dot)
+            val label = TextView(this)
+            label.text = (if (i == selected) "✓  " else "     ") + t.name
+            label.textSize = 14f
+            label.setTextColor(THEMES[themeIndex].textMain)
+            row.addView(label)
+            themeList.addView(row)
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun drawable(id: Int): android.graphics.drawable.Drawable = getDrawable(id)
+
     // ---------- Log berwarna (ala app inject) ----------
 
     private fun appendLogLine(line: String) {
@@ -927,6 +1118,22 @@ class MainActivity : Activity() {
      *  warna ANSI dari server (cyan/kuning/merah — seperti punya temen),
      *  status konek/putus, dan ping bergradasi hijau/kuning/merah. */
     private fun colorize(raw: String): String {
+        // Banner VPS berisi HTML (<font color='green'>, <b>, <br>, &#…;) —
+        // render APA ADANYA supaya warna/tebal/ikon dari server tampil rapi
+        // seperti app inject, bukan tampil mentah sebagai teks.
+        val hasHtml = raw.contains("<font") || raw.contains("<b>") ||
+            raw.contains("<br") || raw.contains("<p") ||
+            raw.contains("<span") || raw.contains("<div") ||
+            raw.contains("<center") || raw.contains("&#")
+        if (hasHtml) {
+            val m = Regex("^\\[\\d{2}:\\d{2}:\\d{2}]\\s*").find(raw)
+            val head = m?.value?.let { "<font color=\"#8A93A5\">${it.trim()}</font> " } ?: ""
+            val body = raw.substring(m?.value?.length ?: 0)
+                .replace(Regex("\u001B\\[[0-9;]*m"), "")  // buang ANSI kalau campur
+                .replace(Regex("(?i)</?p[^>]*>"), "")     // <p…> bikin baris kosong
+                .replace(Regex("(?i)</?center[^>]*>"), "")
+            return colorizePing(head + body, raw)
+        }
         val esc = raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         val hasAnsi = esc.contains('\u001B')
         val body = if (hasAnsi) ansiToHtml(esc) else esc
@@ -1084,16 +1291,15 @@ class MainActivity : Activity() {
             else -> "DISCONNECTED"
         }
         txtStatus.text = status
-        // Titik status + dua tombol (CONNECT / DISCONNECT) ikut kondisi tunnel.
+        // Titik status + tombol ikut kondisi tunnel. Warna tombol CONNECT
+        // diatur oleh tema (applyTheme) — jangan di-reset di sini.
         if (connecting) {
-            dotStatus.background.setTint(0xFFE6B34C.toInt())
+            dotStatus.background.mutate().setTint(0xFFE6B34C.toInt())
         } else if (running) {
-            dotStatus.background.setTint(0xFF38C172.toInt())
+            dotStatus.background.mutate().setTint(0xFF38C172.toInt())
         } else {
-            dotStatus.background.setTint(0xFFE23D3D.toInt())
+            dotStatus.background.mutate().setTint(0xFFE23D3D.toInt())
         }
-        btnConnect.setBackgroundResource(R.drawable.bg_btn_green)
-        btnConnect.text = "CONNECT"
         btnConnect.isEnabled = !running
         btnDisconnect.isEnabled = running
         btnDisconnect.alpha = if (running) 1f else 0.55f
