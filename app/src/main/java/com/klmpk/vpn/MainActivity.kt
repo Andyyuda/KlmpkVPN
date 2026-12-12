@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Html
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -74,6 +75,7 @@ class MainActivity : Activity() {
     private lateinit var btnShare: Button
     private lateinit var btnDelete: Button
     private lateinit var btnConnect: Button
+    private lateinit var btnDisconnect: Button
     private lateinit var dotStatus: View
     private lateinit var cbPing: CheckBox
     private lateinit var btnPingNow: Button
@@ -145,6 +147,7 @@ class MainActivity : Activity() {
         btnShare = findViewById(R.id.btnShare)
         btnDelete = findViewById(R.id.btnDelete)
         btnConnect = findViewById(R.id.btnConnect)
+        btnDisconnect = findViewById(R.id.btnDisconnect)
         dotStatus = findViewById(R.id.dotStatus)
         cbPing = findViewById(R.id.cbPing)
         btnPingNow = findViewById(R.id.btnPingNow)
@@ -168,13 +171,13 @@ class MainActivity : Activity() {
         btnDelete.setOnClickListener { confirmDelete() }
         btnImport.setOnClickListener { openImportDialog() }
         btnShare.setOnClickListener { openShareDialog() }
-        // Satu tombol: CONNECT saat mati, DISCONNECT saat tunnel aktif.
-        btnConnect.setOnClickListener {
+        // Dua tombol: CONNECT menyambung, DISCONNECT memutus — bisa ditekan
+        // kapan saja (juga saat masih menyambungkan engine/probing SlowDNS).
+        btnConnect.setOnClickListener { onStartClicked() }
+        btnDisconnect.setOnClickListener {
             if (TunnelService.isRunning) {
                 TunnelService.requestStop()
-                Toast.makeText(this, "Menghentikan tunnel…", Toast.LENGTH_SHORT).show()
-            } else {
-                onStartClicked()
+                Toast.makeText(this, "Memutus koneksi…", Toast.LENGTH_SHORT).show()
             }
         }
         // Auto ping on/off — persist agar ikut kondisi sebelumnya saat reconnect.
@@ -194,10 +197,11 @@ class MainActivity : Activity() {
 
         loadConfigs()
 
-        txtLog.text = LogBus.snapshot()
+        txtLog.text = ""
+        for (ln in LogBus.snapshot().lines()) appendLogLine(ln)
         LogBus.listener = { line ->
             runOnUiThread {
-                txtLog.append(line + "\n")
+                appendLogLine(line)
                 scLog.fullScroll(View.FOCUS_DOWN)
             }
         }
@@ -909,6 +913,97 @@ class MainActivity : Activity() {
 
     private fun urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
+    // ---------- Log berwarna (ala app inject) ----------
+
+    private fun appendLogLine(line: String) {
+        txtLog.append(Html.fromHtml(colorize(line), Html.FROM_HTML_MODE_LEGACY))
+        txtLog.append("\n")
+    }
+
+    private fun wrap(s: String, color: String, bold: Boolean = false): String =
+        (if (bold) "<b>" else "") + "<font color=\"$color\">$s</font>" + (if (bold) "</b>" else "")
+
+    /** Baris log → HTML berwarna: timestamp abu, banner VPS mengikuti kode
+     *  warna ANSI dari server (cyan/kuning/merah — seperti punya temen),
+     *  status konek/putus, dan ping bergradasi hijau/kuning/merah. */
+    private fun colorize(raw: String): String {
+        val esc = raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val hasAnsi = esc.contains('\u001B')
+        val body = if (hasAnsi) ansiToHtml(esc) else esc
+        // Timestamp abu-abu.
+        val ts = Regex("^\\[(\\d{2}:\\d{2}:\\d{2})]").replace(body) { m ->
+            "<font color=\"#8A93A5\">[${m.groupValues[1]}]</font>"
+        }
+        // Teks polos (tanpa kode ANSI) untuk menentukan warna kategori.
+        val plain = raw.replace(Regex("\u001B\\[[0-9;]*m"), "")
+        val html = when {
+            hasAnsi -> ts // banner berwarna dari VPS — warnanya sudah dikonversi
+            plain.contains("Banner server:") || plain.contains("Banner VPS:") ->
+                wrap(ts, "#00E5FF", bold = true)
+            plain.contains("DISCONNECT") || plain.contains("gagal") ||
+                plain.contains("Gagal") || plain.contains("error") ||
+                plain.contains("Error") || plain.contains("tidak hidup") ->
+                wrap(ts, "#FF5252")
+            plain.contains("Menghubungkan") || plain.contains("Menyambung") ||
+                plain.contains("menyambung") || plain.contains("menunggu") ||
+                plain.contains("menghubungkan") ->
+                wrap(ts, "#FFD54F")
+            plain.contains("AKTIF") || plain.contains("berhasil") ||
+                plain.contains("tersambung") || plain.contains("terhubung") ||
+                plain.contains("handshake ok") || plain.contains("Terhubung") ->
+                wrap(ts, "#38C172")
+            else -> ts
+        }
+        return colorizePing(html, plain)
+    }
+
+    /** Nilai "…ms" di baris Ping diberi warna: hijau <150, kuning <500, merah ≥500. */
+    private fun colorizePing(html: String, plain: String): String {
+        if (!plain.contains("Ping") && !plain.contains("ping")) return html
+        val m = Regex("(\\d+)\\s*ms").find(plain) ?: return html
+        val ms = m.groupValues[1].toLongOrNull() ?: return html
+        val color = when {
+            ms < 150 -> "#38C172"
+            ms < 500 -> "#FFD54F"
+            else -> "#FF5252"
+        }
+        val re = Regex(Regex.escape(m.groupValues[1] + " ms"))
+        return re.replaceFirst(
+            html,
+            "<b><font color=\"$color\">${m.groupValues[1]} ms</font></b>"
+        )
+    }
+
+    /** Kode warna ANSI (ESC[…m) dari banner VPS → <font color> HTML, transparan. */
+    private fun ansiToHtml(s: String): String {
+        // Buang escape non-warna (OSC/title) kalau ada.
+        var t = s.replace(Regex("\u001B\\][^\u0007\u001B]*(\u0007|\u001B\\\\)?"), "")
+        val colors = mapOf(
+            "30" to "#6B7280", "31" to "#FF5252", "32" to "#38C172", "33" to "#FFD54F",
+            "34" to "#4FC3F7", "35" to "#BA68C8", "36" to "#00E5FF", "37" to "#E6E9EF",
+            "90" to "#8A93A5", "91" to "#FF5252", "92" to "#38C172", "93" to "#FFD54F",
+            "94" to "#4FC3F7", "95" to "#BA68C8", "96" to "#00E5FF", "97" to "#E6E9EF"
+        )
+        val sb = StringBuilder()
+        var open = false
+        var last = 0
+        val re = Regex("\u001B\\[([0-9;]*)m")
+        for (m in re.findAll(t)) {
+            sb.append(t.substring(last, m.range.first))
+            if (open) { sb.append("</font>"); open = false }
+            for (c in m.groupValues[1].split(';').filter { it.isNotEmpty() }) {
+                when {
+                    c == "1" || c == "5" -> sb.append("<b>")
+                    colors.containsKey(c) -> { sb.append("<font color=\"${colors[c]}\">"); open = true }
+                }
+            }
+            last = m.range.last + 1
+        }
+        sb.append(t.substring(last))
+        if (open) sb.append("</font>")
+        return sb.toString()
+    }
+
     // ---------- Start / Stop ----------
 
     private fun onStartClicked() {
@@ -989,20 +1084,19 @@ class MainActivity : Activity() {
             else -> "DISCONNECTED"
         }
         txtStatus.text = status
-        // Titik status + tombol besar ikut kondisi tunnel.
+        // Titik status + dua tombol (CONNECT / DISCONNECT) ikut kondisi tunnel.
         if (connecting) {
             dotStatus.background.setTint(0xFFE6B34C.toInt())
-            btnConnect.setBackgroundResource(R.drawable.bg_btn_red)
-            btnConnect.text = "DISCONNECT"
         } else if (running) {
             dotStatus.background.setTint(0xFF38C172.toInt())
-            btnConnect.setBackgroundResource(R.drawable.bg_btn_red)
-            btnConnect.text = "DISCONNECT"
         } else {
             dotStatus.background.setTint(0xFFE23D3D.toInt())
-            btnConnect.setBackgroundResource(R.drawable.bg_btn_green)
-            btnConnect.text = "CONNECT"
         }
+        btnConnect.setBackgroundResource(R.drawable.bg_btn_green)
+        btnConnect.text = "CONNECT"
+        btnConnect.isEnabled = !running
+        btnDisconnect.isEnabled = running
+        btnDisconnect.alpha = if (running) 1f else 0.55f
         updateStats()
     }
 

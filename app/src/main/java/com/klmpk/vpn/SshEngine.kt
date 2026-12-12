@@ -179,8 +179,15 @@ class SshEngine(
             override fun promptPassphrase(message: String?): Boolean = true
             override fun promptYesNo(message: String?): Boolean = true
             override fun showMessage(message: String?) {
-                message?.takeIf { it.isNotBlank() }?.let {
-                    LogBus.post("Banner VPS: ${it.trim()}")
+                message?.takeIf { it.isNotBlank() }?.let { full ->
+                    // Banner auth dari VPS bisa multi-baris (isi /etc/issue.net)
+                    // dan berisi kode warna ANSI — tampilkan PER BARIS tanpa
+                    // prefix supaya tampil berwarna persis seperti punya VPS,
+                    // tiap baris dapat timestamp sendiri.
+                    for (ln in full.split('\n')) {
+                        val t = ln.trimEnd('\r').trim()
+                        if (t.isNotEmpty()) LogBus.post(t)
+                    }
                 }
             }
             override fun promptKeyboardInteractive(

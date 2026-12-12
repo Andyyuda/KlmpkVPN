@@ -11,8 +11,8 @@ android {
         applicationId "com.klmpk.vpn"
         minSdk 24
         targetSdk 34
-        versionCode 76
-        versionName "76.0"
+        versionCode 77
+        versionName "77.0"
     }
 
     signingConfigs {

@@ -26,7 +26,7 @@
             android:id="@+id/txtVersion"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="v76"
+            android:text="v77"
             android:textSize="11sp"
             android:textStyle="bold"
             android:textColor="#38C172"
@@ -166,17 +166,37 @@
                 android:ellipsize="end"/>
         </LinearLayout>
 
-        <Button
-            android:id="@+id/btnConnect"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginTop="10dp"
-            android:stateListAnimator="@null"
-            android:background="@drawable/bg_btn_green"
-            android:text="CONNECT"
-            android:textStyle="bold"
-            android:textColor="#0E1116"
-            android:textSize="16sp"/>
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="10dp">
+
+            <Button
+                android:id="@+id/btnConnect"
+                android:layout_width="0dp"
+                android:layout_height="56dp"
+                android:layout_weight="1"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_green"
+                android:text="CONNECT"
+                android:textStyle="bold"
+                android:textColor="#0E1116"
+                android:textSize="16sp"/>
+
+            <Button
+                android:id="@+id/btnDisconnect"
+                android:layout_width="0dp"
+                android:layout_height="56dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:stateListAnimator="@null"
+                android:background="@drawable/bg_btn_red"
+                android:text="DISCONNECT"
+                android:textStyle="bold"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"/>
+        </LinearLayout>
 
         <!-- Statistik realtime: durasi, ping, download, upload -->
         <LinearLayout
@@ -379,7 +399,7 @@
                 android:layout_height="wrap_content"
                 android:fontFamily="monospace"
                 android:textSize="11sp"
-                android:textColor="#7BC96F"
+                android:textColor="#C7CFDD"
                 android:text="KLMPK VPN siap.\n"/>
         </ScrollView>
     </LinearLayout>
