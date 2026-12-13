@@ -59,6 +59,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         // Binary fork memutar mode (vx→…→txt) sampai handshake ok — vx
         // menang <1 dtk di sandbox, di carrier bisa butuh beberapa mode.
         private const val PROBE_BUDGET_MS = 18000L
+        // Binary 1FT dijalankan dengan -reply-timeout 8s (persis app
+        // 1FTunnel) — probe ikut budget itu supaya gagal cepat dan fallback
+        // ke binary lama segera.
+        private const val REPLY_TIMEOUT_1FT_MS = 8000L
     }
 
     private val prefs by lazy {
@@ -177,14 +181,28 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         passFirstMode: Boolean,
         label: String
     ): Boolean {
-        val args = mutableListOf(
-            bin.absolutePath,
-            "-udp", res,
-            "-pubkey", pub
-        )
-        if (passFirstMode) {
-            args.add("-first-mode")
-            args.add(goodMode)
+        // Invocation PERSIS app 1FTunnel (hasil bedah dex, method Lw3/o->d):
+        //   binary -udp RES -reply-timeout 8s -utls none -type AUTO
+        //          -pubkey PUB NS 127.0.0.1:PORT
+        // Flag -reply-timeout/-utls/-type HANYA ada di binary 1FT (lineage
+        // upstream dnstt + ekstensi SVCB); binary fork lama pakai -first-mode.
+        val args = mutableListOf(bin.absolutePath)
+        if (label == "1ft") {
+            args.addAll(
+                listOf(
+                    "-udp", res,
+                    "-reply-timeout", "8s",
+                    "-utls", "none",
+                    "-type", "AUTO",
+                    "-pubkey", pub
+                )
+            )
+        } else {
+            args.addAll(listOf("-udp", res, "-pubkey", pub))
+            if (passFirstMode) {
+                args.add("-first-mode")
+                args.add(goodMode)
+            }
         }
         args.add(ns)
         args.add("127.0.0.1:$PORT")
@@ -194,6 +212,9 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         } catch (t: Throwable) {
             LogBus.post("dnstt: gagal jalan dengan resolver $res — ${t.message}")
             return false
+        }
+        if (label == "1ft") {
+            LogBus.post("SlowDNS: binary 1FT ala 1FTunnel (-reply-timeout 8s -utls none -type AUTO)…")
         }
         process = p
         Thread {
@@ -253,7 +274,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         if (!bound) return false
         // Listener kedua binary = RAW relay — kesiapan diuji probe nyata:
         // banner SSH (mode ssh) / respons ws (mode xray) lewat tunnel.
-        val ok = probeTunnel()
+        // Budget binary 1FT = reply-timeout-nya sendiri (8s) supaya gagal
+        // cepat; binary lama tetap 18s (pemutar mode bisa butuh beberapa
+        // putaran).
+        val ok = probeTunnel(if (label == "1ft") REPLY_TIMEOUT_1FT_MS else PROBE_BUDGET_MS)
         if (ok) activeEngine = label
         return ok
     }
@@ -266,7 +290,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
      *    dan routing hidup. Socket probe ditutup begitu selesai, koneksi
      *    asli engine membuka stream baru sendiri.
      */
-    private fun probeTunnel(): Boolean {
+    private fun probeTunnel(budgetMs: Long): Boolean {
         val t0 = android.os.SystemClock.elapsedRealtime()
         return try {
             Socket().use { s ->
@@ -276,7 +300,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 if (entry.proto == "ssh") {
                     val head = ByteArray(16)
                     var n = 0
-                    while (n < 4 && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
+                    while (n < 4 && android.os.SystemClock.elapsedRealtime() - t0 < budgetMs) {
                         if (cancelled) return false
                         try {
                             val r = s.getInputStream().read(head, n, head.size - n)
@@ -300,7 +324,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                     s.getOutputStream().flush()
                     val buf = ByteArray(64)
                     var n = 0
-                    while (n < 5 && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
+                    while (n < 5 && android.os.SystemClock.elapsedRealtime() - t0 < budgetMs) {
                         if (cancelled) return false
                         try {
                             val r = s.getInputStream().read(buf, n, buf.size - n)
