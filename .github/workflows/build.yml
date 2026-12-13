@@ -15,6 +15,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cek sumber (diagnostik)
+        run: |
+          sha256sum app/src/main/java/com/klmpk/vpn/DnsttEngine.kt
+          grep -c "activePort\|dualTunnel" app/src/main/java/com/klmpk/vpn/DnsttEngine.kt
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4

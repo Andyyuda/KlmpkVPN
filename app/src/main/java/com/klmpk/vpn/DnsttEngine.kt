@@ -56,6 +56,15 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         // Binary fork memutar mode (vx→…→txt) sampai handshake ok — vx
         // menang <1 dtk di sandbox, di carrier bisa butuh beberapa mode.
         private const val PROBE_BUDGET_MS = 18000L
+
+        // Port tunnel yang menang — SshEngine/XrayEngine membaca ini.
+        // (Di companion: pola @Volatile yang sudah terbukti compile di CI.)
+        @Volatile
+        var activePort: Int = PORT
+
+        // true = dua tunnel hidup → xray memakai balancer dua outbound.
+        @Volatile
+        var dualTunnel: Boolean = false
     }
 
     private val prefs by lazy {
@@ -81,16 +90,6 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     // Resolver yang benar-benar terpasang (dipakai ping DNS RTT di UI).
     @Volatile
     var resolverAddr: String = ""
-        private set
-
-    // Port tunnel yang menang — SshEngine/XrayEngine membaca ini.
-    @Volatile
-    var activePort: Int = PORT
-        private set
-
-    // true = dua tunnel hidup → xray memakai balancer dua outbound.
-    @Volatile
-    var dualTunnel: Boolean = false
         private set
 
     fun start(): Boolean {
