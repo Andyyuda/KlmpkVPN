@@ -150,17 +150,18 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
      * Hasil bongkar 1FTunnel v0.7.23: binary fork generasi baru mereka
      * (libdnstt1ft.so, NDK r28c) menyetel parameter KCP besar di dalam
      * binary — inilah sumber kecepatan mereka (~21 Mbps). Listener-nya
-     * SOCKS5 (turunan upstream dnstt-client), jadi probe dan koneksi SSH
+     * SOCKS5 (turunan upstream dnstt-client), jadi probe dan koneksi
      * HARUS lewat handshake SOCKS5; probe raw membuat binary ini selalu
-     * dianggap gagal (v81) dan jatuh ke binary lama yang lambat.
-     * Binary 1FT hanya dipakai untuk mode SSH — jalur xray-via-SlowDNS
-     * butuh relay RAW (stream ws telanjang dirouting server per path).
+     * dianggap gagal (bug v81) dan jatuh ke binary lama yang lambat.
+     * Semua proto dipakai (SSH: socks5Connect di SshEngine; Xray: chain
+     * dialerProxy → outbound socks ala 1FTunnel di XrayEngine). Binary
+     * lama (listener raw) tetap fallback bila binary 1FT gagal probe.
      */
     private fun runCandidate(ns: String, pub: String, res: String): Boolean {
         val dir = ctx.applicationInfo.nativeLibraryDir
         val bin1ft = File(dir, "libdnstt1ft.so")
         val binOld = File(dir, "libdnstt.so")
-        if (entry.proto == "ssh" && bin1ft.exists()) {
+        if (bin1ft.exists()) {
             if (runDnstt(bin1ft, ns, pub, res, passFirstMode = false, socks = true)) return true
             if (cancelled) return false
             killCurrent()

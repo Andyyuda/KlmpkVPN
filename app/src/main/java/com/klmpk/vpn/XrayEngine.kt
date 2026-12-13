@@ -23,7 +23,9 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         val target = "${entry.serverIP}:${entry.connectPort}"
         LogBus.post(
             "Menghubungkan ${entry.modeLabel} → $target" +
-                if (entry.sdns) " [via SlowDNS tunnel :${DnsttEngine.PORT}]" else "…"
+                if (entry.sdns) " [via SlowDNS tunnel :${DnsttEngine.PORT}, engine " +
+                    (if (DnsttEngine.socksListener) "1FT/SOCKS5]" else "fork/raw]")
+                else "…"
         )
         val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath)
             .redirectErrorStream(true)
@@ -87,9 +89,25 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         // SlowDNS aktif: xray dihubungkan ke tunnel DNS lokal (dnstt-client).
         // Fork dnstt-server autoscript KLMPK merouting stream per path HTTP,
         // jadi transport di dalam tunnel WAJIB ws dan TANPA TLS (TLS off).
+        // Dua kontrak listener (sesuai engine dnstt yang aktif):
+        //  - engine 1FT (listener SOCKS5): xray menyambung ala 1FTunnel —
+        //    outbound utama di-sembulkan lewat outbound socks "dnstt"
+        //    (sockopt.dialerProxy); target = server asli, byte ws tetap
+        //    telanjang di dalam stream sehingga routing per path server
+        //    tetap bekerja.
+        //  - fork lama (listener raw): ws telanjang langsung ke 127.0.0.1:7505.
         val sdnsOn = entry.sdns
-        val addr = if (sdnsOn) "127.0.0.1" else entry.serverIP
-        val port = if (sdnsOn) DnsttEngine.PORT else entry.connectPort
+        val viaSocksTunnel = sdnsOn && DnsttEngine.socksListener
+        val addr = when {
+            !sdnsOn -> entry.serverIP
+            viaSocksTunnel -> entry.serverIP   // target asli lewat CONNECT
+            else -> "127.0.0.1"
+        }
+        val port = when {
+            !sdnsOn -> entry.connectPort
+            viaSocksTunnel -> entry.connectPort
+            else -> DnsttEngine.PORT
+        }
         val net = if (sdnsOn) "ws" else entry.v2Net
         val useTls = entry.v2TLS && !sdnsOn
         val usePbk = entry.v2Pbk.isNotEmpty() && !sdnsOn
@@ -128,7 +146,13 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
             else -> """"network": "ws",
         "wsSettings": {"path": "$path", "headers": {"Host": "$host"}}"""
         }
-        val stream = "{$securityPart,\n        $transportPart,\n        \"sockopt\": {\"tcpNoDelay\": true, \"tcpKeepAliveInterval\": 15}}"
+        val sockoptPart = if (viaSocksTunnel)
+            // dialerProxy: koneksi TCP outbound utama dibuka MELALUI outbound
+            // "dnstt" (socks ke listener binary 1FT) — chain ala 1FTunnel.
+            """"sockopt": {"tcpNoDelay": true, "tcpKeepAliveInterval": 15, "dialerProxy": "dnstt"}"""
+        else
+            """"sockopt": {"tcpNoDelay": true, "tcpKeepAliveInterval": 15}"""
+        val stream = "{$securityPart,\n        $transportPart,\n        $sockoptPart}"
 
         val flowPart = if (entry.v2Flow.isNotEmpty()) """, "flow": "${entry.v2Flow}"""" else ""
         // Jalur khusus HC "SSH via Xray": proto SSH dibawa lewat outbound
@@ -188,6 +212,13 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
   "routing": {"rules": [
     {"type": "field", "outboundTag": "blackhole", "network": "udp", "port": "53,443"}
   ]},"""
+        // Outbound dialer: hanya saat engine 1FT (listener SOCKS5) aktif.
+        val dialerOutbound = if (viaSocksTunnel)
+            """
+    {"tag": "dnstt", "protocol": "socks",
+      "settings": {"address": "127.0.0.1", "port": ${DnsttEngine.PORT}}},
+""".trimEnd()
+        else ""
         return """
 {
   "log": {"loglevel": "warning"},$routingPart
@@ -201,6 +232,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     }
   ],
   "outbounds": [
+$dialerOutbound
 $outbound,
     {"tag": "direct", "protocol": "freedom"},
     {"tag": "blackhole", "protocol": "blackhole"}
