@@ -506,8 +506,8 @@ class SshEngine(
         if (entry.sdns) {
             val s = Socket()
             s.tcpNoDelay = true
-            LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
-            s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
+            LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.activePort} (NS ${entry.sdnsNs})")
+            s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.activePort), 20000)
             val sock = if (entry.isSSL) wrapTls(s) else s
             handSocket = sock
             return sock

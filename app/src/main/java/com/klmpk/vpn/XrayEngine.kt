@@ -23,7 +23,9 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         val target = "${entry.serverIP}:${entry.connectPort}"
         LogBus.post(
             "Menghubungkan ${entry.modeLabel} → $target" +
-                if (entry.sdns) " [via SlowDNS tunnel :${DnsttEngine.PORT}]" else "…"
+                if (entry.sdns) " [via SlowDNS tunnel :${DnsttEngine.activePort}" +
+                    (if (DnsttEngine.dualTunnel) "+${DnsttEngine.PORT2}, dual-tunnel balancer]" else "]")
+                else "…"
         )
         val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath)
             .redirectErrorStream(true)
@@ -87,12 +89,14 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         // SlowDNS aktif: xray dihubungkan ke tunnel DNS lokal (dnstt-client).
         // Fork dnstt-server autoscript KLMPK merouting stream per path HTTP,
         // jadi transport di dalam tunnel WAJIB ws dan TANPA TLS (TLS off).
-        // Listener KEDUA binary dnstt = RAW relay (premis SOCKS v82–v84
-        // salah — bukti log v84), jadi ws telanjang langsung ke
-        // 127.0.0.1:7505 untuk engine 1FT maupun fork lama.
+        // Listener binary = RAW relay → ws telanjang ke 127.0.0.1:<port>.
+        // DUAL-TUNNEL (v87): dua sesi dnstt paralel (:7505 + :7506) — xray
+        // memakai balancer dua outbound sehingga koneksi baru dibagi ke
+        // kedua tunnel → bandwidth agregat (speedtest/jaringan multi-koneksi).
         val sdnsOn = entry.sdns
+        val dual = sdnsOn && DnsttEngine.dualTunnel
         val addr = if (sdnsOn) "127.0.0.1" else entry.serverIP
-        val port = if (sdnsOn) DnsttEngine.PORT else entry.connectPort
+        val port = if (sdnsOn) DnsttEngine.activePort else entry.connectPort
         val net = if (sdnsOn) "ws" else entry.v2Net
         val useTls = entry.v2TLS && !sdnsOn
         val usePbk = entry.v2Pbk.isNotEmpty() && !sdnsOn
@@ -139,58 +143,79 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         // (kosong = pakai username SSH). Mode Xray biasa tidak berubah.
         val effProto = if (entry.proto == "ssh") entry.xProto else entry.proto
         val effUser = if (entry.proto == "ssh" && entry.xUser.isNotEmpty()) entry.xUser else entry.user
-        val outbound = when (effProto) {
+        // Satu outbound proxy dengan tag & port tertentu (dual-tunnel memanggil
+        // ini dua kali: proxy1 → tunnel utama, proxy2 → tunnel kedua).
+        fun outboundFor(tag: String, portOut: Int): String = when (effProto) {
             "vless" -> """
     {
-      "tag": "proxy",
+      "tag": "$tag",
       "protocol": "vless",
-      "settings": {"vnext": [{"address": "${addr}", "port": ${port},
+      "settings": {"vnext": [{"address": "${addr}", "port": ${portOut},
         "users": [{"id": "${effUser}", "encryption": "none"$flowPart, "email": "klmpk"}]}]},
       "streamSettings": $stream
     }
 """.trimEnd()
             "trojan" -> """
     {
-      "tag": "proxy",
+      "tag": "$tag",
       "protocol": "trojan",
-      "settings": {"servers": [{"address": "${addr}", "port": ${port},
+      "settings": {"servers": [{"address": "${addr}", "port": ${portOut},
         "password": "${effUser}"}]},
       "streamSettings": $stream
     }
 """.trimEnd()
             "ss" -> """
     {
-      "tag": "proxy",
+      "tag": "$tag",
       "protocol": "shadowsocks",
-      "settings": {"servers": [{"address": "${addr}", "port": ${port},
+      "settings": {"servers": [{"address": "${addr}", "port": ${portOut},
         "method": "${entry.ssMethod}", "password": "${effUser}"}]},
       "streamSettings": $stream
     }
 """.trimEnd()
             else -> """
     {
-      "tag": "proxy",
+      "tag": "$tag",
       "protocol": "vmess",
-      "settings": {"vnext": [{"address": "${addr}", "port": ${port},
+      "settings": {"vnext": [{"address": "${addr}", "port": ${portOut},
         "users": [{"id": "${effUser}", "alterId": ${entry.v2Aid}, "security": "auto", "email": "klmpk"}]}]},
       "streamSettings": $stream
     }
 """.trimEnd()
         }
+        val outboundsPart = if (dual)
+            outboundFor("proxy1", DnsttEngine.PORT) + ",\n" +
+                outboundFor("proxy2", DnsttEngine.PORT2)
+        else
+            outboundFor("proxy", port)
         // QUIC (UDP 443) JANGAN di-tunnel-kan: QUIC lewat transport TCP
         // membuat speedtest nyangkut menunggu timeout sebelum fallback ke
         // TCP → terasa lemot. Blackhole membuat gagal INSTAN → app langsung
         // pakai TCP. UDP 53 di SlowDNS keluar direct (DNS dijawab jaringan
         // asli — proses app di-exclude dari VPN); di mode lain DNS sudah
         // dijawab mapdns, jadi 53 ikut dibuang.
-        val routingPart = if (sdnsOn) """
+        val routingPart = when {
+            // Dual-tunnel: koneksi TCP baru dibagi balancer ke proxy1/proxy2
+            // (selector tanpa "strategy" = random — selalu tersedia di semua
+            // versi Xray). Rules UDP tetap seperti mode sdns tunggal.
+            dual -> """
+  "routing": {"balancers": [
+    {"tag": "bal", "selector": ["proxy"]}
+  ],"rules": [
+    {"type": "field", "outboundTag": "blackhole", "network": "udp", "port": "443"},
+    {"type": "field", "outboundTag": "direct", "network": "udp", "port": "53"},
+    {"type": "field", "balancerTag": "bal", "network": "tcp,udp"}
+  ]},"""
+            sdnsOn -> """
   "routing": {"rules": [
     {"type": "field", "outboundTag": "blackhole", "network": "udp", "port": "443"},
     {"type": "field", "outboundTag": "direct", "network": "udp", "port": "53"}
-  ]},""" else """
+  ]},"""
+            else -> """
   "routing": {"rules": [
     {"type": "field", "outboundTag": "blackhole", "network": "udp", "port": "53,443"}
   ]},"""
+        }
         return """
 {
   "log": {"loglevel": "warning"},$routingPart
@@ -204,7 +229,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     }
   ],
   "outbounds": [
-$outbound,
+$outboundsPart,
     {"tag": "direct", "protocol": "freedom"},
     {"tag": "blackhole", "protocol": "blackhole"}
   ]
