@@ -508,6 +508,13 @@ class SshEngine(
             s.tcpNoDelay = true
             LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
             s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
+            if (DnsttEngine.socksListener) {
+                // Binary 1FT: listener lokal SOCKS5 — target SSH server
+                // disampaikan lewat handshake CONNECT. Server autoscript
+                // tetap routing per domain NS (target diabaikan; kalau
+                // server dial target pun IP-nya server sendiri = benar).
+                socks5Connect(s, entry.serverIP, entry.connectPort, "SlowDNS engine 1FT")
+            }
             val sock = if (entry.isSSL) wrapTls(s) else s
             handSocket = sock
             return sock
@@ -588,15 +595,20 @@ class SshEngine(
         return fin
     }
 
-    /** SOCKS5 CONNECT ke target lewat upstream Xray (tanpa auth). */
-    private fun socks5Connect(s: Socket, host: String, port: Int) {
+    /** SOCKS5 CONNECT ke target (upstream Xray / listener SlowDNS 1FT, tanpa auth). */
+    private fun socks5Connect(
+        s: Socket,
+        host: String,
+        port: Int,
+        label: String = "upstream Xray"
+    ) {
         val out = s.getOutputStream()
         val inp = s.getInputStream()
         out.write(byteArrayOf(0x05, 0x01, 0x00))
         out.flush()
         val greet = ByteArray(2)
         readFully(inp, greet)
-        if (greet[1].toInt() != 0x00) throw IOException("upstream Xray menolak SOCKS method")
+        if (greet[1].toInt() != 0x00) throw IOException("$label menolak SOCKS method")
         val hostBytes = host.toByteArray(Charsets.US_ASCII)
         out.write(
             byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()) + hostBytes +
@@ -606,19 +618,19 @@ class SshEngine(
         val head = ByteArray(4)
         readFully(inp, head)
         if (head[1].toInt() != 0x00)
-            throw IOException("upstream Xray gagal CONNECT (rep ${head[1].toInt()})")
+            throw IOException("$label gagal CONNECT (rep ${head[1].toInt()})")
         val rest: Int = when (head[3].toInt()) {
             0x01 -> 4 + 2          // IPv4 + port
             0x04 -> 16 + 2         // IPv6 + port
             else -> {              // domain: 1 byte panjang + domain + port
                 val l = inp.read()
-                if (l < 0) throw EOFException("upstream Xray EOF")
+                if (l < 0) throw EOFException("$label EOF")
                 l + 2
             }
         }
         val skip = ByteArray(rest)
         readFully(inp, skip)
-        LogBus.post("SOCKS upstream Xray: CONNECT $host:$port OK")
+        LogBus.post("SOCKS $label: CONNECT $host:$port OK")
     }
 
     // ---------- Jalur khusus HC: SSH over WebSocket ----------
