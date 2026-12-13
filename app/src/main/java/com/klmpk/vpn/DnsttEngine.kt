@@ -155,7 +155,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
      * dianggap gagal (bug v81) dan jatuh ke binary lama yang lambat.
      * Semua proto dipakai (SSH: socks5Connect di SshEngine; Xray: chain
      * dialerProxy → outbound socks ala 1FTunnel di XrayEngine). Binary
-     * lama (listener raw) tetap fallback bila binary 1FT gagal probe.
+     * lama (listener raw) tetap fallback bila binary 1FT gagal kesiapan.
      */
     private fun runCandidate(ns: String, pub: String, res: String): Boolean {
         val dir = ctx.applicationInfo.nativeLibraryDir
@@ -164,6 +164,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         if (bin1ft.exists()) {
             if (runDnstt(bin1ft, ns, pub, res, passFirstMode = false, socks = true)) return true
             if (cancelled) return false
+            LogBus.post("SlowDNS: binary 1FT gagal di resolver $res — fallback binary lama (raw)…")
             killCurrent()
         }
         if (binOld.exists()) {
@@ -255,10 +256,78 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             waited += 200
         }
         if (!bound) return false
-        // Probe nyata: data HARUS bolak-balik lewat tunnel DNS.
-        val ok = probeTunnel(socks)
-        if (ok) socksListener = socks
-        return ok
+        // Kesiapan engine (ala 1FTunnel — konek cepat, probe seminimal mungkin):
+        //  - binary 1FT: proses hidup + listener SOCKS5 menjawab greeting &
+        //    CONNECT (reply dikirim client dnstt sendiri — TIDAK bergantung
+        //    semantik dial target di sisi server). Probe ws/banner v83 terlalu
+        //    berat dan false-negative → app diam-diam jatuh ke binary lama
+        //    yang lambat (keluhan "masih sama").
+        //  - fork lama: probe raw penuh (banner/HTTP) seperti sebelumnya.
+        return if (socks) {
+            val alive = try { p.isAlive } catch (_: Exception) { false }
+            if (cancelled) return false
+            if (!alive) return false
+            val ok = probeSocksReply()
+            if (ok) {
+                socksListener = true
+                LogBus.post(
+                    "SlowDNS: engine 1FT/SOCKS5 aktif ✓ (listener 127.0.0.1:$PORT — " +
+                        "SSH/xray menyambung lewat SOCKS5)"
+                )
+            }
+            ok
+        } else {
+            val ok = probeTunnel(false)
+            if (ok) socksListener = false
+            ok
+        }
+    }
+
+    /**
+     * Handshake SOCKS5 minimal ke listener binary 1FT: greeting + CONNECT.
+     * Reply CONNECT dikirim client dnstt sendiri — membuktikan listener
+     * hidup dan stream tunnel terbuka, tanpa tergantung semantik dial
+     * target di sisi server (yang membuat probe ws/banner false-negative).
+     */
+    private fun probeSocksReply(): Boolean {
+        return try {
+            Socket().use { s ->
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress("127.0.0.1", PORT), 3000)
+                s.soTimeout = 1000
+                val inp = s.getInputStream()
+                val out = s.getOutputStream()
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                val greet = ByteArray(2)
+                readFully(inp, greet)
+                if (greet[0].toInt() != 0x05 || greet[1].toInt() != 0x00) return false
+                val hb = entry.serverIP.toByteArray(Charsets.US_ASCII)
+                out.write(
+                    byteArrayOf(0x05, 0x01, 0x00, 0x03, hb.size.toByte()) + hb +
+                        byteArrayOf(
+                            ((entry.connectPort shr 8) and 0xFF).toByte(),
+                            (entry.connectPort and 0xFF).toByte()
+                        )
+                )
+                out.flush()
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                val head = ByteArray(4)
+                var n = 0
+                while (n < 4 && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
+                    if (cancelled) return false
+                    try {
+                        val r = inp.read(head, n, head.size - n)
+                        if (r < 0) break
+                        n += r
+                    } catch (_: SocketTimeoutException) {
+                    }
+                }
+                n >= 4 && head[1].toInt() == 0x00
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     /**
