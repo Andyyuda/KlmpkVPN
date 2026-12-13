@@ -128,7 +128,7 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
             else -> """"network": "ws",
         "wsSettings": {"path": "$path", "headers": {"Host": "$host"}}"""
         }
-        val stream = "{$securityPart,\n        $transportPart}"
+        val stream = "{$securityPart,\n        $transportPart,\n        \"sockopt\": {\"tcpNoDelay\": true, \"tcpKeepAliveInterval\": 15}}"
 
         val flowPart = if (entry.v2Flow.isNotEmpty()) """, "flow": "${entry.v2Flow}"""" else ""
         // Jalur khusus HC "SSH via Xray": proto SSH dibawa lewat outbound
@@ -174,13 +174,20 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
     }
 """.trimEnd()
         }
-        // SlowDNS: DNS/QUIC WAJIB keluar direct (jaringan asli, proses app
-        // di-exclude dari VPN). Kalau DNS ikut masuk tunnel (bandwidth ~KB/s),
-        // query tidak pernah terjawab dan semua koneksi bengong.
+        // QUIC (UDP 443) JANGAN di-tunnel-kan: QUIC lewat transport TCP
+        // membuat speedtest nyangkut menunggu timeout sebelum fallback ke
+        // TCP → terasa lemot. Blackhole membuat gagal INSTAN → app langsung
+        // pakai TCP. UDP 53 di SlowDNS keluar direct (DNS dijawab jaringan
+        // asli — proses app di-exclude dari VPN); di mode lain DNS sudah
+        // dijawab mapdns, jadi 53 ikut dibuang.
         val routingPart = if (sdnsOn) """
   "routing": {"rules": [
-    {"type": "field", "outboundTag": "direct", "network": "udp", "port": "53,443"}
-  ]},""" else ""
+    {"type": "field", "outboundTag": "blackhole", "network": "udp", "port": "443"},
+    {"type": "field", "outboundTag": "direct", "network": "udp", "port": "53"}
+  ]},""" else """
+  "routing": {"rules": [
+    {"type": "field", "outboundTag": "blackhole", "network": "udp", "port": "53,443"}
+  ]},"""
         return """
 {
   "log": {"loglevel": "warning"},$routingPart
@@ -195,7 +202,8 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
   ],
   "outbounds": [
 $outbound,
-    {"tag": "direct", "protocol": "freedom"}
+    {"tag": "direct", "protocol": "freedom"},
+    {"tag": "blackhole", "protocol": "blackhole"}
   ]
 }
 """

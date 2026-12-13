@@ -80,9 +80,11 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         private set
 
     fun start(): Boolean {
-        val bin = File(ctx.applicationInfo.nativeLibraryDir, "libdnstt.so")
-        if (!bin.exists()) {
-            LogBus.post("libdnstt.so tidak ditemukan di ${ctx.applicationInfo.nativeLibraryDir}")
+        val dir = ctx.applicationInfo.nativeLibraryDir
+        val bin1ft = File(dir, "libdnstt1ft.so")
+        val binOld = File(dir, "libdnstt.so")
+        if (!bin1ft.exists() && !binOld.exists()) {
+            LogBus.post("Binary dnstt tidak ditemukan di $dir")
             return false
         }
         val ns = entry.sdnsNs.trim()
@@ -113,7 +115,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         for (res in candidates) {
             if (cancelled) return false
             LogBus.post("dnstt: mencoba resolver $res …")
-            if (runCandidate(bin, ns, pub, res)) {
+            if (runCandidate(ns, pub, res)) {
                 resolverAddr = res
                 ready = true
                 LogBus.post(
@@ -129,35 +131,45 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     }
 
     /**
-     * Jalankan dnstt-client fork dengan satu resolver, tunggu bind + probe nyata.
-     * Percobaan pertama memakai tuning KCP (window besar + tick 10 ms) —
-     * fork ini berbasis KCP dan throughput-nya ≈ window × payload ÷ RTT;
-     * tanpa flag tuning window terkunci di default kecil (download cuma
-     * ~3 Mbps, sedangkan 1FTunnel yang men-tuning dapat ~21 Mbps).
-     * Bila binary menolak flag/probe gagal, ulangi sekali tanpa tuning.
+     * Jalankan dnstt-client dengan satu resolver, tunggu bind + probe nyata.
+     *
+     * Hasil bongkar 1FTunnel v0.7.23: binary fork generasi baru mereka
+     * (libdnstt1ft.so, NDK r28c) menyetel parameter KCP besar di dalam
+     * binary dan automode-nya negosiasi sendiri — app 1FT hanya mem-pass
+     * `-udp` dan `-pubkey` (flag -wnd/-interval/-mtu TIDAK ADA di binary
+     * manapun; tuning eksternal mustahil). Binary lama kita (fork automode)
+     * jadi fallback bila binary baru gagal di resolver itu.
      */
-    private fun runCandidate(bin: File, ns: String, pub: String, res: String): Boolean {
-        if (runDnstt(bin, ns, pub, res, tuned = true)) return true
-        if (cancelled) return false
-        killCurrent()
-        return runDnstt(bin, ns, pub, res, tuned = false)
+    private fun runCandidate(ns: String, pub: String, res: String): Boolean {
+        val dir = ctx.applicationInfo.nativeLibraryDir
+        val bin1ft = File(dir, "libdnstt1ft.so")
+        val binOld = File(dir, "libdnstt.so")
+        if (bin1ft.exists()) {
+            if (runDnstt(bin1ft, ns, pub, res, passFirstMode = false)) return true
+            if (cancelled) return false
+            killCurrent()
+        }
+        if (binOld.exists()) {
+            if (runDnstt(binOld, ns, pub, res, passFirstMode = goodMode.isNotEmpty())) return true
+            if (cancelled) return false
+            killCurrent()
+        }
+        return false
     }
 
-    private fun runDnstt(bin: File, ns: String, pub: String, res: String, tuned: Boolean): Boolean {
+    private fun runDnstt(
+        bin: File,
+        ns: String,
+        pub: String,
+        res: String,
+        passFirstMode: Boolean
+    ): Boolean {
         val args = mutableListOf(
             bin.absolutePath,
             "-udp", res,
             "-pubkey", pub
         )
-        if (tuned) {
-            // Tuning KCP: window 1024 paket dalam terbang (multi-Mbps pada
-            // RTT carrier ~80-100 ms) + tick 10 ms supaya flush responsif.
-            args.add("-wnd")
-            args.add("1024")
-            args.add("-interval")
-            args.add("10")
-        }
-        if (goodMode.isNotEmpty()) {
+        if (passFirstMode) {
             args.add("-first-mode")
             args.add(goodMode)
         }
@@ -173,7 +185,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         process = p
         Thread {
             try {
-                val okRegex = Regex("slowdns mode (${MODE_NAMES.joinToString("|")}): handshake ok")
+                // Dua format output: fork lama ("slowdns mode X: handshake ok")
+                // dan fork baru ala 1FTunnel ("SlowDNS selected X.").
+                val okRegexOld = Regex("slowdns mode (${MODE_NAMES.joinToString("|")}): handshake ok")
+                val okRegex1ft = Regex("SlowDNS selected ([A-Z0-9]+)\\.")
                 p.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
                         if (line.isBlank()) return@forEach
@@ -186,12 +201,17 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                             line.contains("connection reset by peer")
                         ) return@forEach
                         LogBus.post("dnstt: $line")
-                        val m = okRegex.find(line)
+                        val m = okRegexOld.find(line) ?: okRegex1ft.find(line)
                         if (m != null) {
-                            goodMode = m.groupValues[1]
-                            try {
-                                prefs.edit().putString("sdns_last_good_mode", goodMode).apply()
-                            } catch (_: Exception) {
+                            // Mode baru hanya disimpan bila dikenal fork lama
+                            // (dipakai sebagai -first-mode di fallback).
+                            val v = m.groupValues[1].lowercase()
+                            if (v in MODE_NAMES) {
+                                goodMode = v
+                                try {
+                                    prefs.edit().putString("sdns_last_good_mode", goodMode).apply()
+                                } catch (_: Exception) {
+                                }
                             }
                         } else if (line.contains("operation not permitted") ||
                             line.contains("sendto:")
