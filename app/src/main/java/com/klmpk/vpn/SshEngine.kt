@@ -508,13 +508,6 @@ class SshEngine(
             s.tcpNoDelay = true
             LogBus.post("SSH via SlowDNS tunnel 127.0.0.1:${DnsttEngine.PORT} (NS ${entry.sdnsNs})")
             s.connect(InetSocketAddress("127.0.0.1", DnsttEngine.PORT), 20000)
-            if (DnsttEngine.socksListener) {
-                // Binary 1FT: listener lokal SOCKS5 — target SSH server
-                // disampaikan lewat handshake CONNECT. Server autoscript
-                // tetap routing per domain NS (target diabaikan; kalau
-                // server dial target pun IP-nya server sendiri = benar).
-                socks5Connect(s, entry.serverIP, entry.connectPort, "SlowDNS engine 1FT")
-            }
             val sock = if (entry.isSSL) wrapTls(s) else s
             handSocket = sock
             return sock

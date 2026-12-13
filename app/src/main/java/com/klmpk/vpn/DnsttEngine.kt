@@ -4,13 +4,15 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import java.io.File
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 
 /**
  * SlowDNS transport (dnstt-client, https://www.bamsoftware.com/software/dnstt/).
- * Binari: jniLibs/arm64-v8a/libdnstt.so (cross-compile Go, GOOS=android).
+ * Binari: jniLibs/arm64-v8a/ — libdnstt1ft.so (fork generasi baru 1FTunnel,
+ * sumber kecepatan ~21 Mbps) dan libdnstt.so (fork automode lama, fallback).
  *
  * Dipanggil:
  *   dnstt-client -udp RESOLVER -pubkey HEX DOMAIN 127.0.0.1:PORT
@@ -20,22 +22,24 @@ import java.net.SocketTimeoutException
  *   - domain ns-*   → sshd (mode SSH SlowDNS)
  *   - domain nsx-*  → xray-route per path (/vmess /vless /trojan → injector)
  *
- * Penting (hasil bedah tuntas APK NS Tunnel Pro + 1FTunnel + tes end-to-end):
- * - DUA binary engine di jniLibs: libdnstt1ft.so (fork generasi baru
- *   1FTunnel v0.7.23 — parameter KCP besar compiled-in, listener SOCKS5,
- *   dipakai untuk mode SSH: sumber kecepatan ~21 Mbps) dan libdnstt.so
- *   (fork automode lama — listener raw relay, fallback + jalur xray-sdns).
- * - Probe readiness mengikuti kontrak listener masing-masing: SOCKS5
- *   (greeting + CONNECT + banner) untuk binary 1FT, raw (banner langsung)
- *   untuk fork lama. Probe mismatch = binary bagus dibuang (bug v81).
- * - Urutan resolver mengikuti NS Tunnel Pro (terbukti jalan di carrier
- *   user): DNS jaringan/carrier dulu → IP server langsung :53 → 8.8.8.8.
- *   Resolver eksplisit (field Resolver) tetap paling atas kalau diisi.
- * - Mode sukses terakhir disimpan (prefs) dan dipakai sebagai -first-mode
- *   pada binary lama. Binary 1FT tidak menerima flag mode (negosiasi
- *   internal).
- * - Kalau SEMUA kandidat gagal → start() return false → TunnelService
- *   otomatis fallback koneksi DIRECT.
+ * Penting (hasil bedah APK NS Tunnel Pro + 1FTunnel + bukti log v84):
+ * - Listener KEDUA binary = RAW relay (koneksi TCP diteruskan telanjang,
+ *   routing server per domain NS). Premis "listener binary 1FT = SOCKS5"
+ *   (v82–v84) SALAH: screenshot v84 membuktikan probe SOCKS gagal dalam
+ *   ~1–4 dtk per resolver — greeting [05 01 00] tidak pernah dijawab
+ *   listener raw (byte-nya malah dibuang ke tunnel). Kontrak koneksi yang
+ *   benar = RAW untuk keduanya: SSH langsung ke listener, xray ws telanjang.
+ * - Keunggulan binary 1FT = parameter KCP/automode compiled-in (bukan
+ *   listener-nya) — itulah sumber kecepatan app 1FTunnel.
+ * - Resolver berupa DOMAIN harus diselesaikan ke IP dulu lewat DNS Android
+ *   (ala 1FTunnel 'Resolve the device DNS before calling resolver()'):
+ *   binary Go di Android tidak punya /etc/resolv.conf sehingga domain yang
+ *   di-pass langsung tidak bisa diresolve → tunnel tak akan hidup.
+ * - Kesiapan diuji probe nyata: banner SSH (mode ssh) atau respons ws
+ *   (mode xray) lewat tunnel.
+ * - Mode sukses terakhir disimpan (prefs) → -first-mode binary lama.
+ * - Kalau SEMUA kandidat gagal → start() false → TunnelService fallback
+ *   koneksi DIRECT.
  */
 class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
@@ -43,18 +47,6 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         // Port lokal tempat dnstt-client menerima koneksi TCP.
         const val PORT = 7505
         const val FALLBACK_RESOLVER = "8.8.8.8:53"
-
-        // Listener engine yang sedang AKTIF:
-        //  false = raw relay (fork lama): koneksi TCP diteruskan telanjang,
-        //          server routing per domain NS (ns-* → sshd, nsx-* → xray).
-        //  true  = SOCKS5 (binary 1FT, turunan upstream dnstt-client):
-        //          target koneksi ditentukan lewat handshake CONNECT;
-        //          server autoscript tetap routing per domain NS (target
-        //          diabaikan — request ke IP server sendiri = aman untuk
-        //          kedua model routing).
-        // SshEngine membaca ini untuk tahu harus SOCKS-connect atau tidak.
-        @Volatile
-        var socksListener: Boolean = false
 
         // Mode record kustom fork dnstt (server autoscript KLMPK = fork
         // multi-mode; bukan upstream TXT-only).
@@ -79,6 +71,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     private var goodMode: String = ""
 
     private var process: Process? = null
+
+    // Label binary yang benar-benar menang ("1ft" / "fork") — untuk log.
+    @Volatile
+    private var activeEngine: String = ""
 
     @Volatile
     private var cancelled = false
@@ -113,13 +109,19 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
 
         // Urutan resolver ala NS Tunnel Pro (terbukti jalan di carrier):
         // resolver eksplisit → DNS carrier/jaringan → IP server :53 → 8.8.8.8.
-        val candidates = buildList {
+        val rawCandidates = buildList {
             val r = entry.sdnsRes.trim()
             if (r.isNotEmpty()) add(if (r.contains(":")) r else "$r:53")
             addAll(deviceDnsCandidates())
             if (entry.serverIP.isNotBlank()) add("${entry.serverIP}:53")
             add(FALLBACK_RESOLVER)
         }.distinct()
+        // Ala 1FTunnel ('Resolve the device DNS before calling resolver()'):
+        // resolver DOMAIN diselesaikan ke IP lewat DNS Android dulu — binary
+        // Go di Android tidak punya /etc/resolv.conf, domain yang di-pass
+        // langsung tidak bisa diresolve sehingga tunnel tak akan hidup.
+        val candidates = rawCandidates.flatMap { expandResolver(it) }.distinct()
+        LogBus.post("SlowDNS: kandidat resolver=$candidates")
         LogBus.post(
             "dnstt-client(fork automode): NS=$ns pubkey=${pub.take(12)}… " +
                 "first-mode=${goodMode.ifEmpty { "auto" }} kandidat resolver=$candidates"
@@ -132,7 +134,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 resolverAddr = res
                 ready = true
                 LogBus.post(
-                    "SlowDNS siap ✓ (engine ${if (socksListener) "1FT/SOCKS5" else "fork/raw"}, " +
+                    "SlowDNS siap ✓ (engine ${activeEngine.ifEmpty { "fork" }}, " +
                         "resolver $res, mode ${goodMode.ifEmpty { "auto" }}, " +
                         "tunnel TCP 127.0.0.1:$PORT ↔ NS $ns)"
                 )
@@ -145,30 +147,22 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     }
 
     /**
-     * Jalankan dnstt-client dengan satu resolver, tunggu bind + probe nyata.
-     *
-     * Hasil bongkar 1FTunnel v0.7.23: binary fork generasi baru mereka
-     * (libdnstt1ft.so, NDK r28c) menyetel parameter KCP besar di dalam
-     * binary — inilah sumber kecepatan mereka (~21 Mbps). Listener-nya
-     * SOCKS5 (turunan upstream dnstt-client), jadi probe dan koneksi
-     * HARUS lewat handshake SOCKS5; probe raw membuat binary ini selalu
-     * dianggap gagal (bug v81) dan jatuh ke binary lama yang lambat.
-     * Semua proto dipakai (SSH: socks5Connect di SshEngine; Xray: chain
-     * dialerProxy → outbound socks ala 1FTunnel di XrayEngine). Binary
-     * lama (listener raw) tetap fallback bila binary 1FT gagal kesiapan.
+     * Jalankan dnstt-client dengan satu resolver: binary 1FT dicoba dulu
+     * (sumber kecepatan), binary lama jadi fallback. Kontrak keduanya sama:
+     * listener RAW relay + probe nyata (banner/HTTP) lewat tunnel.
      */
     private fun runCandidate(ns: String, pub: String, res: String): Boolean {
         val dir = ctx.applicationInfo.nativeLibraryDir
         val bin1ft = File(dir, "libdnstt1ft.so")
         val binOld = File(dir, "libdnstt.so")
         if (bin1ft.exists()) {
-            if (runDnstt(bin1ft, ns, pub, res, passFirstMode = false, socks = true)) return true
+            if (runDnstt(bin1ft, ns, pub, res, passFirstMode = false, label = "1ft")) return true
             if (cancelled) return false
-            LogBus.post("SlowDNS: binary 1FT gagal di resolver $res — fallback binary lama (raw)…")
+            LogBus.post("SlowDNS: binary 1FT gagal di resolver $res — fallback binary lama…")
             killCurrent()
         }
         if (binOld.exists()) {
-            if (runDnstt(binOld, ns, pub, res, passFirstMode = goodMode.isNotEmpty(), socks = false)) return true
+            if (runDnstt(binOld, ns, pub, res, passFirstMode = goodMode.isNotEmpty(), label = "fork")) return true
             if (cancelled) return false
             killCurrent()
         }
@@ -181,9 +175,8 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         pub: String,
         res: String,
         passFirstMode: Boolean,
-        socks: Boolean
+        label: String
     ): Boolean {
-        socksListener = false
         val args = mutableListOf(
             bin.absolutePath,
             "-udp", res,
@@ -205,8 +198,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         process = p
         Thread {
             try {
-                // Dua format output: fork lama ("slowdns mode X: handshake ok")
-                // dan fork baru ala 1FTunnel ("SlowDNS selected X.").
+                // Output binary: fork lama mencetak "slowdns mode X: handshake
+                // ok"; binary 1FT dicetak dengan prefix "1ft: " agar TERLIHAT
+                // di log UI (prefix "dnstt: " difilter LogBus) — screenshot
+                // user jadi bisa dipakai diagnosis.
                 val okRegexOld = Regex("slowdns mode (${MODE_NAMES.joinToString("|")}): handshake ok")
                 val okRegex1ft = Regex("SlowDNS selected ([A-Z0-9]+)\\.")
                 p.inputStream.bufferedReader().useLines { lines ->
@@ -220,7 +215,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                             line.contains("end stream ") ||
                             line.contains("connection reset by peer")
                         ) return@forEach
-                        LogBus.post("dnstt: $line")
+                        if (label == "1ft") LogBus.post("1ft: $line") else LogBus.post("dnstt: $line")
                         val m = okRegexOld.find(line) ?: okRegex1ft.find(line)
                         if (m != null) {
                             // Mode baru hanya disimpan bila dikenal fork lama
@@ -256,127 +251,28 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             waited += 200
         }
         if (!bound) return false
-        // Kesiapan engine (ala 1FTunnel — konek cepat, probe seminimal mungkin):
-        //  - binary 1FT: proses hidup + listener SOCKS5 menjawab greeting &
-        //    CONNECT (reply dikirim client dnstt sendiri — TIDAK bergantung
-        //    semantik dial target di sisi server). Probe ws/banner v83 terlalu
-        //    berat dan false-negative → app diam-diam jatuh ke binary lama
-        //    yang lambat (keluhan "masih sama").
-        //  - fork lama: probe raw penuh (banner/HTTP) seperti sebelumnya.
-        return if (socks) {
-            val alive = try { p.isAlive } catch (_: Exception) { false }
-            if (cancelled) return false
-            if (!alive) return false
-            val ok = probeSocksReply()
-            if (ok) {
-                socksListener = true
-                LogBus.post(
-                    "SlowDNS: engine 1FT/SOCKS5 aktif ✓ (listener 127.0.0.1:$PORT — " +
-                        "SSH/xray menyambung lewat SOCKS5)"
-                )
-            }
-            ok
-        } else {
-            val ok = probeTunnel(false)
-            if (ok) socksListener = false
-            ok
-        }
+        // Listener kedua binary = RAW relay — kesiapan diuji probe nyata:
+        // banner SSH (mode ssh) / respons ws (mode xray) lewat tunnel.
+        val ok = probeTunnel()
+        if (ok) activeEngine = label
+        return ok
     }
 
     /**
-     * Handshake SOCKS5 minimal ke listener binary 1FT: greeting + CONNECT.
-     * Reply CONNECT dikirim client dnstt sendiri — membuktikan listener
-     * hidup dan stream tunnel terbuka, tanpa tergantung semantik dial
-     * target di sisi server (yang membuat probe ws/banner false-negative).
-     */
-    private fun probeSocksReply(): Boolean {
-        return try {
-            Socket().use { s ->
-                s.tcpNoDelay = true
-                s.connect(InetSocketAddress("127.0.0.1", PORT), 3000)
-                s.soTimeout = 1000
-                val inp = s.getInputStream()
-                val out = s.getOutputStream()
-                out.write(byteArrayOf(0x05, 0x01, 0x00))
-                out.flush()
-                val greet = ByteArray(2)
-                readFully(inp, greet)
-                if (greet[0].toInt() != 0x05 || greet[1].toInt() != 0x00) return false
-                val hb = entry.serverIP.toByteArray(Charsets.US_ASCII)
-                out.write(
-                    byteArrayOf(0x05, 0x01, 0x00, 0x03, hb.size.toByte()) + hb +
-                        byteArrayOf(
-                            ((entry.connectPort shr 8) and 0xFF).toByte(),
-                            (entry.connectPort and 0xFF).toByte()
-                        )
-                )
-                out.flush()
-                val t0 = android.os.SystemClock.elapsedRealtime()
-                val head = ByteArray(4)
-                var n = 0
-                while (n < 4 && android.os.SystemClock.elapsedRealtime() - t0 < PROBE_BUDGET_MS) {
-                    if (cancelled) return false
-                    try {
-                        val r = inp.read(head, n, head.size - n)
-                        if (r < 0) break
-                        n += r
-                    } catch (_: SocketTimeoutException) {
-                    }
-                }
-                n >= 4 && head[1].toInt() == 0x00
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    /**
-     * Probe lewat tunnel (satu koneksi TCP ke listener dnstt):
-     *  - listener SOCKS5 (binary 1FT): greeting + CONNECT dulu, baru baca.
+     * Probe lewat tunnel (satu koneksi TCP ke listener dnstt, kontrak RAW):
      *  - mode SSH: tunggu banner "SSH-" dari sshd di sisi server.
      *  - mode lain (route xray per path): kirim request ws kecil, tunggu
      *    balasan "HTTP/" — response 101/400 sama-sama membuktikan tunnel
      *    dan routing hidup. Socket probe ditutup begitu selesai, koneksi
      *    asli engine membuka stream baru sendiri.
      */
-    private fun probeTunnel(socks: Boolean): Boolean {
+    private fun probeTunnel(): Boolean {
         val t0 = android.os.SystemClock.elapsedRealtime()
         return try {
             Socket().use { s ->
                 s.tcpNoDelay = true
                 s.connect(InetSocketAddress("127.0.0.1", PORT), 3000)
                 s.soTimeout = 1000
-                if (socks) {
-                    val inp = s.getInputStream()
-                    val out = s.getOutputStream()
-                    out.write(byteArrayOf(0x05, 0x01, 0x00))
-                    out.flush()
-                    val greet = ByteArray(2)
-                    readFully(inp, greet)
-                    if (greet[0].toInt() != 0x05 || greet[1].toInt() != 0x00) return false
-                    val hb = entry.serverIP.toByteArray(Charsets.US_ASCII)
-                    out.write(
-                        byteArrayOf(0x05, 0x01, 0x00, 0x03, hb.size.toByte()) + hb +
-                            byteArrayOf(
-                                ((entry.connectPort shr 8) and 0xFF).toByte(),
-                                (entry.connectPort and 0xFF).toByte()
-                            )
-                    )
-                    out.flush()
-                    val head = ByteArray(4)
-                    readFully(inp, head)
-                    if (head[1].toInt() != 0x00) return false
-                    val rest: Int = when (head[3].toInt()) {
-                        0x01 -> 6   // IPv4 + port
-                        0x04 -> 18  // IPv6 + port
-                        else -> {
-                            val l = inp.read()
-                            if (l < 0) return false
-                            l + 2
-                        }
-                    }
-                    readFully(inp, ByteArray(rest))
-                }
                 if (entry.proto == "ssh") {
                     val head = ByteArray(16)
                     var n = 0
@@ -425,12 +321,28 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         }
     }
 
-    private fun readFully(input: java.io.InputStream, buf: ByteArray) {
-        var off = 0
-        while (off < buf.size) {
-            val n = input.read(buf, off, buf.size - off)
-            if (n < 0) throw java.io.EOFException("stream EOF")
-            off += n
+    /**
+     * Ala 1FTunnel ('Resolve the device DNS before calling resolver()'):
+     * resolver DOMAIN diselesaikan ke IP lewat DNS Android sebelum diberikan
+     * ke binary (Go di Android tak punya /etc/resolv.conf). IP-literal dan
+     * IPv6 bracketed dilewati. Gagal resolve → candidate asli diteruskan.
+     */
+    private fun expandResolver(c: String): List<String> {
+        val hostPart = c.substringBeforeLast(":")
+        val portPart = c.substringAfterLast(":", "53")
+        if (hostPart.startsWith("[") ||
+            hostPart.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+"))
+        ) return listOf(c)
+        return try {
+            InetAddress.getAllByName(hostPart)
+                .take(2)
+                .mapNotNull { dns ->
+                    val h = dns.hostAddress ?: return@mapNotNull null
+                    if (h.contains(":")) "[$h]:$portPart" else "$h:$portPart"
+                }
+                .ifEmpty { listOf(c) }
+        } catch (_: Throwable) {
+            listOf(c)
         }
     }
 
@@ -444,7 +356,7 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
     fun stop() {
         cancelled = true
         ready = false
-        socksListener = false
+        activeEngine = ""
         killCurrent()
     }
 
