@@ -128,13 +128,35 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         return false
     }
 
-    /** Jalankan dnstt-client fork dengan satu resolver, tunggu bind + probe nyata. */
+    /**
+     * Jalankan dnstt-client fork dengan satu resolver, tunggu bind + probe nyata.
+     * Percobaan pertama memakai tuning KCP (window besar + tick 10 ms) —
+     * fork ini berbasis KCP dan throughput-nya ≈ window × payload ÷ RTT;
+     * tanpa flag tuning window terkunci di default kecil (download cuma
+     * ~3 Mbps, sedangkan 1FTunnel yang men-tuning dapat ~21 Mbps).
+     * Bila binary menolak flag/probe gagal, ulangi sekali tanpa tuning.
+     */
     private fun runCandidate(bin: File, ns: String, pub: String, res: String): Boolean {
+        if (runDnstt(bin, ns, pub, res, tuned = true)) return true
+        if (cancelled) return false
+        killCurrent()
+        return runDnstt(bin, ns, pub, res, tuned = false)
+    }
+
+    private fun runDnstt(bin: File, ns: String, pub: String, res: String, tuned: Boolean): Boolean {
         val args = mutableListOf(
             bin.absolutePath,
             "-udp", res,
             "-pubkey", pub
         )
+        if (tuned) {
+            // Tuning KCP: window 1024 paket dalam terbang (multi-Mbps pada
+            // RTT carrier ~80-100 ms) + tick 10 ms supaya flush responsif.
+            args.add("-wnd")
+            args.add("1024")
+            args.add("-interval")
+            args.add("10")
+        }
         if (goodMode.isNotEmpty()) {
             args.add("-first-mode")
             args.add(goodMode)

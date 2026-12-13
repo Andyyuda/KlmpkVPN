@@ -367,15 +367,19 @@ class TunnelService : VpnService() {
     private fun bringUpTun(entry: ServerEntry): Boolean {
         val b = Builder()
         b.setSession("KLMPK VPN")
-        // MTU 1500 standar ala 1FTunnel — MTU 8500 membuat paket besar
-        // dibuang sebagian jaringan seluler/CGNAT → koneksi lelet/bengong.
-        val mtu = if (entry.sdns) 1400 else 1500
+        // MTU 1500 SEMUA mode, persis 1FTunnel — MTU 8500 membuat paket
+        // besar dibuang sebagian jaringan seluler/CGNAT → lelet, dan 1400
+        // di SlowDNS hanya memboroskan kapasitas tun2socks.
+        val mtu = 1500
         b.setMtu(mtu)
         b.addAddress("10.8.0.2", 32)
         if (entry.sdns) {
-            // SlowDNS: DNS tetap lewat relay engine (UDP 53 keluar direct,
-            // fix v64) — mapdns tidak dipakai di mode ini.
-            b.addDnsServer("1.1.1.1")
+            // SlowDNS: mapdns fake-IP ala 1FTunnel — DNS dijawab hev secara
+            // instan (cache 4096) dan nama domain dikirim ke server lewat
+            // SOCKS5 CONNECT. TIDAK ADA query DNS yang menunggu RTT jaringan
+            // (~100-300 ms per lookup kalau dilewatkan relay dulu — salah
+            // satu sebab app terasa lambat dibanding 1FTunnel).
+            b.addDnsServer("198.18.0.2")
         } else {
             // mapdns ala 1FTunnel: DNS dijawab hev secara lokal (fake-IP,
             // cache 4096) — tidak ada query DNS yang menyeberangi tunnel;
@@ -400,7 +404,7 @@ class TunnelService : VpnService() {
         LogBus.post("TUN fd=$fd (mtu $mtu) — menyalakan tun2socks (hev)…")
 
         val cfgFile = File(filesDir, "hev.yaml")
-        cfgFile.writeText(hevConfig(SOCKS_PORT, mtu, mapDns = !entry.sdns))
+        cfgFile.writeText(hevConfig(SOCKS_PORT, mtu, mapDns = true))
         val ok = hev.htproxy.TProxyService.TProxyStartService(cfgFile.absolutePath, fd)
         if (!ok) {
             LogBus.post("tun2socks gagal start.")
