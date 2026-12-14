@@ -158,6 +158,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Paling awal: tangkap crash apa pun agar Android 8.x yang gagal
+        // tidak mati gelap — stacktrace tampil di log saat dibuka lagi.
+        installCrashGuard()
         setContentView(R.layout.activity_main)
 
         spServer = findViewById(R.id.spServer)
@@ -247,6 +250,7 @@ class MainActivity : Activity() {
 
         // Info device + IP lokal + versi app di awal log.
         logDeviceInfo()
+        showLastCrash()
 
         loadConfigs()
 
@@ -269,11 +273,51 @@ class MainActivity : Activity() {
         LogBus.post("IP lokal: ${localIp()}")
         val ver = try {
             val pi = packageManager.getPackageInfo(packageName, 0)
-            "v${pi.versionName} (${pi.longVersionCode})"
-        } catch (_: Exception) {
+            // longVersionCode hanya ada di API 28+ (Android 9). Di 8.1 akses
+            // itu melempar NoSuchFieldError — Error, TIDAK tertangkap
+            // catch(Exception) — dan inilah force close saat launch di
+            // Android 8.1 (dilaporkan user). Pakai versionCode di bawah 28.
+            val code = if (Build.VERSION.SDK_INT >= 28)
+                pi.longVersionCode
+            else
+                @Suppress("DEPRECATION") pi.versionCode.toLong()
+            "v${pi.versionName} ($code)"
+        } catch (_: Throwable) {
             "?"
         }
         LogBus.post("App version: $ver")
+    }
+
+    /** Simpan stacktrace crash ke filesDir/crash.txt — laporan user bisa
+     *  dibaca di buka berikutnya tanpa perlu logcat (tangkap SEMUA Throwable). */
+    private fun installCrashGuard() {
+        val def = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                java.io.File(filesDir, "crash.txt").writeText(
+                    "${Build.MANUFACTURER} ${Build.MODEL} — " +
+                        "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
+                        android.util.Log.getStackTraceString(e)
+                )
+            } catch (_: Throwable) {
+            }
+            def?.uncaughtException(t, e)
+        }
+    }
+
+    /** Tampilkan crash terakhir di panel log lalu hapus filenya. */
+    private fun showLastCrash() {
+        val f = java.io.File(filesDir, "crash.txt")
+        if (!f.exists()) return
+        try {
+            LogBus.post("=== CRASH terakhir (perbaiki lalu konek lagi) ===")
+            f.readText().take(700).lines().forEach { LogBus.post(it) }
+        } catch (_: Throwable) {
+        }
+        try {
+            f.delete()
+        } catch (_: Throwable) {
+        }
     }
 
     /** IP lokal (IPv4) antarmuka aktif (Wi-Fi/data) — tanpa akses internet. */
