@@ -275,9 +275,12 @@ class TunnelService : VpnService() {
                 dnsttEngine = d
                 if (!d.start()) {
                     // STOP ditekan di tengah probing SlowDNS → jangan lanjut ke
-                    // fallback DIRECT; prosesnya memang sengaja dibatalkan user.
+                    // fallback; prosesnya memang sengaja dibatalkan user.
                     if (stopRequested.get()) return
-                    LogBus.post("SlowDNS tidak hidup — fallback koneksi DIRECT (ala 1FTunnel)…")
+                    // Tanpa notifikasi "fallback DIRECT" (permintaan user,
+                    // senyap ala IDLVPN) — jalur langsung langsung dicoba;
+                    // log berikutnya ('Menghubungkan …' + 'AKTIF ✓ trafik
+                    // lewat …') sudah menunjukkan jalur yang terpakai.
                     d.stop()
                     dnsttEngine = null
                     entry = entry.directCopy()

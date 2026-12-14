@@ -138,32 +138,45 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
                 "first-mode=${goodMode.ifEmpty { "auto" }} kandidat resolver=$candidates"
         )
 
-        for (res in candidates) {
-            if (cancelled) return false
-            LogBus.post("dnstt: mencoba resolver $res …")
-            if (runResolver(bin, ns, pub, res)) {
-                // resolverAddr dalam bentuk IP kalau berhasil di-resolve
-                // (dipakai ping DNS RTT di UI); domain tetap dipakai bila
-                // DNS ponsel mati — ping via tunnel tetap jalan.
-                resolverAddr = expandResolver(res).firstOrNull() ?: res
-                ready = true
-                // Simpan resolver sukses → konek berikutnya langsung dari
-                // cache (mekanisme last_good_resolver ala IDLVPN).
-                try {
-                    prefs.edit().putString("sdns_last_good_resolver", res).apply()
-                } catch (_: Exception) {
+        // Sabar ala IDLVPN ('Menunggu sesi DNS Core…'): tangga resolver
+        // dicoba dua putaran — banyak kegagalan cuma sesaat (radio/DNS
+        // ponsel pulih beberapa detik kemudian).
+        for (pass in 0..1) {
+            for (res in candidates) {
+                if (cancelled) return false
+                LogBus.post("dnstt: mencoba resolver $res …")
+                if (runResolver(bin, ns, pub, res)) {
+                    // resolverAddr dalam bentuk IP kalau berhasil di-resolve
+                    // (dipakai ping DNS RTT di UI); domain tetap dipakai bila
+                    // DNS ponsel mati — ping via tunnel tetap jalan.
+                    resolverAddr = expandResolver(res).firstOrNull() ?: res
+                    ready = true
+                    // Simpan resolver sukses → konek berikutnya langsung dari
+                    // cache (mekanisme last_good_resolver ala IDLVPN).
+                    try {
+                        prefs.edit().putString("sdns_last_good_resolver", res).apply()
+                    } catch (_: Exception) {
+                    }
+                    LogBus.post(
+                        "SlowDNS siap ✓ (engine fork, resolver $res, mode ${goodMode.ifEmpty { "auto" }}, " +
+                            (if (dualTunnel)
+                                "DUAL-TUNNEL 127.0.0.1:$PORT + 127.0.0.1:$PORT2 (balancer xray)"
+                            else
+                                "tunnel TCP 127.0.0.1:$activePort") +
+                            " ↔ NS $ns)"
+                    )
+                    return true
                 }
-                LogBus.post(
-                    "SlowDNS siap ✓ (engine fork, resolver $res, mode ${goodMode.ifEmpty { "auto" }}, " +
-                        (if (dualTunnel)
-                            "DUAL-TUNNEL 127.0.0.1:$PORT + 127.0.0.1:$PORT2 (balancer xray)"
-                        else
-                            "tunnel TCP 127.0.0.1:$activePort") +
-                        " ↔ NS $ns)"
-                )
-                return true
+                killBoth()
             }
-            killBoth()
+            if (pass == 0 && !cancelled) {
+                LogBus.post("SlowDNS: sesi DNS Core belum hidup — menunggu, coba ulang…")
+                try {
+                    Thread.sleep(1500)
+                } catch (_: InterruptedException) {
+                    return false
+                }
+            }
         }
         LogBus.post("dnstt: semua resolver tidak respons — tunnel SlowDNS mati.")
         return false
