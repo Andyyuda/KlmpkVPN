@@ -110,11 +110,18 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         goodMode = prefs.getString("sdns_last_good_mode", "")?.trim()?.lowercase().orEmpty()
         if (goodMode !in MODE_NAMES) goodMode = ""
 
-        // Urutan resolver ala NS Tunnel Pro: eksplisit → DNS carrier → IP
+        // last_good_resolver (ala IDLVPN yang teman pakai): resolver yang
+        // terakhir sukses handshake di-cache dan dicoba PALING PERTAMA pada
+        // konek berikutnya — konek jadi cepat & normal tanpa mampir ke
+        // kandidat yang jalan buntu.
+        val lastGoodRes = prefs.getString("sdns_last_good_resolver", "")?.trim().orEmpty()
+
+        // Urutan resolver: cache last-good → eksplisit → DNS carrier → IP
         // server :53 → 8.8.8.8. Resolver DOMAIN diselesaikan ke IP lewat DNS
         // Android dulu ('Resolve the device DNS before calling resolver()'
         // ala 1FTunnel) — binary Go di Android tak punya /etc/resolv.conf.
         val rawCandidates = buildList {
+            if (lastGoodRes.isNotEmpty()) add(lastGoodRes)
             val r = entry.sdnsRes.trim()
             if (r.isNotEmpty()) add(if (r.contains(":")) r else "$r:53")
             addAll(deviceDnsCandidates())
@@ -123,6 +130,9 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         }.distinct()
         val candidates = rawCandidates.flatMap { expandResolver(it) }.distinct()
         LogBus.post("SlowDNS: kandidat resolver=$candidates")
+        if (lastGoodRes.isNotEmpty()) {
+            LogBus.post("SlowDNS: last_good_resolver aktif — $lastGoodRes dicoba pertama")
+        }
         LogBus.post(
             "dnstt-client(fork automode): NS=$ns pubkey=${pub.take(12)}… " +
                 "first-mode=${goodMode.ifEmpty { "auto" }} kandidat resolver=$candidates"
@@ -134,6 +144,12 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             if (runResolver(bin, ns, pub, res)) {
                 resolverAddr = res
                 ready = true
+                // Simpan resolver sukses → konek berikutnya langsung dari
+                // cache (mekanisme last_good_resolver ala IDLVPN).
+                try {
+                    prefs.edit().putString("sdns_last_good_resolver", res).apply()
+                } catch (_: Exception) {
+                }
                 LogBus.post(
                     "SlowDNS siap ✓ (engine fork, resolver $res, mode ${goodMode.ifEmpty { "auto" }}, " +
                         (if (dualTunnel)
