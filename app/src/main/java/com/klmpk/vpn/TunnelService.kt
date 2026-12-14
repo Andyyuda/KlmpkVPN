@@ -270,6 +270,7 @@ class TunnelService : VpnService() {
             // fallback ke koneksi DIRECT (ala 1FTunnel yang mengabaikan
             // field SlowDNS dan konek langsung ke server).
             if (entry.sdns) {
+                HostCache.init(applicationContext)
                 val d = DnsttEngine(applicationContext, entry)
                 dnsttEngine = d
                 if (!d.start()) {
@@ -446,8 +447,14 @@ class TunnelService : VpnService() {
                     return@Thread
                 }
                 if (!isRunning || !autoPing) continue
+                var viaTunnel = false
                 val ms = if (dnsPing && d != null) {
-                    pingDnsRtt(d.resolverAddr, dnsHost)
+                    // 1) RTT lewat jalur tunnel (DNS over TCP via SOCKS dnstt —
+                    //    domain resolver di-resolve di sisi server, DNS ponsel
+                    //    tidak terlibat); 2) UDP langsung ke resolver (cache IP).
+                    val t = pingDnsViaTunnel(d.resolverAddr, dnsHost)
+                    viaTunnel = t >= 0
+                    if (t >= 0) t else pingDnsRtt(d.resolverAddr, dnsHost)
                 } else {
                     pingTcp(entry.serverIP, entry.connectPort)
                 }
@@ -457,7 +464,8 @@ class TunnelService : VpnService() {
                     pingCount++
                     pingAvgMs = pingSum / pingCount
                     LogBus.post(
-                        if (dnsPing) "Ping SlowDNS (DNS RTT): $ms ms"
+                        if (dnsPing) "Ping SlowDNS (DNS RTT): $ms ms" +
+                            (if (viaTunnel) " (via tunnel)" else "")
                         else "Ping Server (TCP): $ms ms"
                     )
                 } else {
@@ -481,14 +489,8 @@ class TunnelService : VpnService() {
         -1
     }
 
-    /**
-     * RTT satu query DNS (UDP 53) ke resolver — dipakai mode SlowDNS.
-     * Tunnel dnstt menunggangi jalur UDP 53 ini, jadi angkanya paling jujur.
-     */
-    private fun pingDnsRtt(resolver: String, host: String): Long = try {
-        val ip = resolver.substringBeforeLast(':').removeSurrounding("[", "]")
-        val port = resolver.substringAfterLast(':').toIntOrNull() ?: 53
-        val name = host.ifEmpty { "connectivity.klmpk.vpn" }
+    /** Bangun paket query DNS (type A, RD=1) untuk ping RTT. */
+    private fun dnsQuery(name: String): ByteArray {
         val labels = name.split('.').filter { it.isNotEmpty() }
         val buf = ByteArray(12 + name.length + labels.size + 8)
         // header: flags RD + qdcount=1 (id boleh 0)
@@ -503,12 +505,84 @@ class TunnelService : VpnService() {
         buf[off++] = 0          // root
         buf[off++] = 0; buf[off++] = 1 // type A
         buf[off++] = 0; buf[off++] = 1 // class IN
+        return buf.copyOf(off)
+    }
+
+    /**
+     * RTT query DNS lewat JALUR TUNNEL (DNS over TCP via SOCKS dnstt):
+     * CONNECT resolver:53 ke 127.0.0.1:port dnstt lalu query A dikirim TCP.
+     * Domain resolver di-resolve di sisi server, jadi ping tetap hidup walau
+     * DNS ponsel rusak — dan angkanya end-to-end via NS (paling jujur).
+     */
+    private fun pingDnsViaTunnel(resolver: String, host: String): Long = try {
+        val d = dnsttEngine
+        if (d?.ready != true || resolver.isEmpty()) {
+            -1L
+        } else {
+            val eHost = resolver.substringBeforeLast(':').removeSurrounding("[", "]")
+            val ePort = resolver.substringAfterLast(':', "53").toIntOrNull() ?: 53
+            java.net.Socket().use { s ->
+                s.connect(java.net.InetSocketAddress("127.0.0.1", DnsttEngine.activePort), 3000)
+                s.soTimeout = 3000
+                val o = s.getOutputStream()
+                val i = java.io.DataInputStream(s.getInputStream())
+                o.write(byteArrayOf(5, 1, 0)); o.flush()
+                val greetingOk = i.readByte() == 5.toByte() && i.readByte() == 0.toByte()
+                val hb = eHost.toByteArray(Charsets.US_ASCII)
+                o.write(
+                    byteArrayOf(5, 1, 0, 3, hb.size.toByte()) + hb +
+                        byteArrayOf((ePort shr 8).toByte(), ePort.toByte())
+                )
+                o.flush()
+                val connected = greetingOk && i.readByte() == 5.toByte() &&
+                    i.readByte() == 0.toByte() && run {
+                    when (i.readByte().toInt()) {
+                        1 -> { i.skipBytes(6); true }
+                        4 -> { i.skipBytes(18); true }
+                        3 -> { val l = i.readUnsignedByte(); i.skipBytes(l + 2); true }
+                        else -> false
+                    }
+                }
+                if (!connected) {
+                    -1L
+                } else {
+                    val q = dnsQuery(host.ifEmpty { "connectivity.klmpk.vpn" })
+                    o.write(byteArrayOf((q.size shr 8).toByte(), q.size.toByte()))
+                    o.write(q); o.flush()
+                    val t0 = android.os.SystemClock.elapsedRealtime()
+                    val len = i.readUnsignedShort()
+                    if (len <= 0 || len > 1024) {
+                        -1L
+                    } else {
+                        val rb = ByteArray(len)
+                        i.readFully(rb)
+                        android.os.SystemClock.elapsedRealtime() - t0
+                    }
+                }
+            }
+        }
+    } catch (_: Throwable) {
+        -1L
+    }
+
+    /**
+     * RTT satu query DNS (UDP 53) ke resolver — jalur UDP yang ditunggangi
+     * tunnel. Host resolver bila berupa domain dicoba lewat cache HostCache
+     * dulu (DNS ponsel mati → getByName gagal, ala log 13:53), lalu DNS.
+     */
+    private fun pingDnsRtt(resolver: String, host: String): Long = try {
+        val hostPart = resolver.substringBeforeLast(':').removeSurrounding("[", "]")
+        val port = resolver.substringAfterLast(':').toIntOrNull() ?: 53
+        val ipStr = if (hostPart.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+"))) hostPart
+        else HostCache.resolve(hostPart)
+        val name = host.ifEmpty { "connectivity.klmpk.vpn" }
+        val buf = dnsQuery(name)
         java.net.DatagramSocket().use { sock ->
             sock.soTimeout = 3000
             val t0 = android.os.SystemClock.elapsedRealtime()
             sock.send(
                 java.net.DatagramPacket(
-                    buf, off, java.net.InetAddress.getByName(ip), port
+                    buf, buf.size, java.net.InetAddress.getByName(ipStr), port
                 )
             )
             val rb = ByteArray(512)

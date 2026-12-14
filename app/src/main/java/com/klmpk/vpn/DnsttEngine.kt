@@ -142,7 +142,10 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
             if (cancelled) return false
             LogBus.post("dnstt: mencoba resolver $res …")
             if (runResolver(bin, ns, pub, res)) {
-                resolverAddr = res
+                // resolverAddr dalam bentuk IP kalau berhasil di-resolve
+                // (dipakai ping DNS RTT di UI); domain tetap dipakai bila
+                // DNS ponsel mati — ping via tunnel tetap jalan.
+                resolverAddr = expandResolver(res).firstOrNull() ?: res
                 ready = true
                 // Simpan resolver sukses → konek berikutnya langsung dari
                 // cache (mekanisme last_good_resolver ala IDLVPN).
@@ -368,16 +371,22 @@ class DnsttEngine(private val ctx: Context, private val entry: ServerEntry) {
         if (hostPart.startsWith("[") ||
             hostPart.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+"))
         ) return listOf(c)
+        val wrap = { h: String -> if (h.contains(":")) "[$h]:$portPart" else "$h:$portPart" }
         return try {
-            InetAddress.getAllByName(hostPart)
+            val ips = InetAddress.getAllByName(hostPart)
                 .take(2)
-                .mapNotNull { dns ->
-                    val h = dns.hostAddress ?: return@mapNotNull null
-                    if (h.contains(":")) "[$h]:$portPart" else "$h:$portPart"
-                }
-                .ifEmpty { listOf(c) }
+                .mapNotNull { dns -> dns.hostAddress?.takeIf { it.isNotEmpty() } }
+            if (ips.isNotEmpty()) {
+                // Simpan IP yang sukses → saat DNS ponsel mati, kandidat
+                // tetap terbangun dari cache (HostCache).
+                HostCache.save(hostPart, ips.first())
+                ips.map(wrap)
+            } else {
+                listOf(wrap(HostCache.resolve(hostPart)))
+            }
         } catch (_: Throwable) {
-            listOf(c)
+            // DNS ponsel mati → pakai IP yang pernah sukses di-resolve.
+            listOf(wrap(HostCache.resolve(hostPart)))
         }
     }
 

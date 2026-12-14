@@ -47,7 +47,7 @@
                 android:id="@+id/txtVersion"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="v89"
+                android:text="v90"
                 android:textSize="11sp"
                 android:textStyle="bold"
                 android:textColor="#38C172"

@@ -153,7 +153,11 @@ class SshEngine(
 
     private fun connect(): Session {
         val jsch = JSch()
-        val s = jsch.getSession(entry.user, entry.serverIP, entry.connectPort)
+        // Host → IP via DNS + cache (HostCache): DNS ponsel mati tidak lagi
+        // memicu UnknownHostException ala log 13:53:32 — IP yang pernah
+        // sukses langsung dipakai.
+        val hostIp = HostCache.resolve(entry.serverIP)
+        val s = jsch.getSession(entry.user, hostIp, entry.connectPort)
         s.setPassword(entry.pass)
         s.setConfig("StrictHostKeyChecking", "no")
         s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
@@ -165,7 +169,10 @@ class SshEngine(
         // tampilkan SSH_MSG_USERAUTH_BANNER — teks banner login asli dari VPS
         // (isi /etc/issue.net atau banner sshd) langsung muncul di log.
         s.setUserInfo(kwUserInfo(entry.pass))
-        LogBus.post("Menghubungkan SSH ${entry.serverIP}:${entry.connectPort}…")
+        LogBus.post(
+            "Menghubungkan SSH ${entry.serverIP}:${entry.connectPort}…" +
+                (if (hostIp != entry.serverIP) " via $hostIp" else "")
+        )
         s.connect(20000)
         return s
     }

@@ -95,7 +95,9 @@ class XrayEngine(private val ctx: Context, private val entry: ServerEntry, priva
         // kedua tunnel → bandwidth agregat (speedtest/jaringan multi-koneksi).
         val sdnsOn = entry.sdns
         val dual = sdnsOn && DnsttEngine.dualTunnel
-        val addr = if (sdnsOn) "127.0.0.1" else entry.serverIP
+        // Mode non-SlowDNS: host di-resolve (DNS + cache HostCache) supaya
+        // xray/Go tidak gagal saat DNS ponsel mati; SNI/Host header tetap.
+        val addr = if (sdnsOn) "127.0.0.1" else HostCache.resolve(entry.serverIP)
         val port = if (sdnsOn) DnsttEngine.activePort else entry.connectPort
         val net = if (sdnsOn) "ws" else entry.v2Net
         val useTls = entry.v2TLS && !sdnsOn
